@@ -1,0 +1,7 @@
+services:
+  db_postgres:
+    volumes: !override
+      - dify_windows_postgres_data:/var/lib/postgresql/data
+
+volumes:
+  dify_windows_postgres_data:
