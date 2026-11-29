@@ -5,6 +5,7 @@ from typing import Any
 
 from werkzeug.exceptions import Unauthorized
 
+from configs import dify_config
 from libs.passport import PassportService
 from services.enterprise.enterprise_service import PERMISSION_CHECK_MODES, WebAppAccessMode, WebAppSettings
 from services.web_passport_service import WebAppAuthType, WebPassportUnauthorizedError
@@ -32,6 +33,15 @@ class DeploymentWebPassportAuthGateway:
 
     def is_webapp_auth_enabled(self) -> bool:
         return self._webapp_auth_enabled
+
+    def is_aip_sso_enabled(self) -> bool:
+        return bool(
+            dify_config.AIP_SSO_ENABLED
+            and dify_config.AIP_IAM_BASE_URL
+            and dify_config.AIP_CLIENT_ID
+            and dify_config.AIP_CLIENT_SECRET
+            and dify_config.AIP_REDIRECT_URI
+        )
 
     def get_app_auth_type(self, app_id: str) -> WebAppAuthType:
         access_mode = self._get_app_access_mode(app_id).access_mode

@@ -65,6 +65,9 @@ class PassportAuth(WebPassportAuthGateway):
         self.enabled_calls += 1
         return self.enabled
 
+    def is_aip_sso_enabled(self) -> bool:
+        return False
+
     def get_app_auth_type(self, app_id: str) -> WebAppAuthType:
         self.auth_type_calls.append(app_id)
         self.events.append("auth_type")
@@ -307,6 +310,15 @@ def test_issue_rejects_aip_token_when_end_user_is_not_active_for_app() -> None:
         service.issue(_request(access_token="login-token"))
 
     assert repository.authenticated_calls == [(APP, "end-user-1", "aip:aip-user-1")]
+
+
+def test_issue_requires_aip_login_for_direct_access() -> None:
+    auth = PassportAuth()
+    auth.is_aip_sso_enabled = lambda: True
+    service, _repository, _auth, _tokens = _service(auth=auth)
+
+    with pytest.raises(WebPassportAuthenticationRequiredError, match="AIP login"):
+        service.issue(_request())
 
 
 def test_issue_requires_session_id_when_enterprise_user_is_missing() -> None:

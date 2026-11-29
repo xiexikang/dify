@@ -54,6 +54,8 @@ class WebPassportRepository(Protocol):
 class WebPassportAuthGateway(Protocol):
     def is_webapp_auth_enabled(self) -> bool: ...
 
+    def is_aip_sso_enabled(self) -> bool: ...
+
     def get_app_auth_type(self, app_id: str) -> WebAppAuthType: ...
 
 
@@ -93,6 +95,8 @@ class WebPassportService:
             if login_claims is not None and login_claims.auth_type == "aip":
                 self._require_active_web_app(app)
                 return self._exchange_aip_token(app, login_claims)
+        if self._auth.is_aip_sso_enabled():
+            raise WebPassportAuthenticationRequiredError("AIP login required.")
         if self._auth.is_webapp_auth_enabled():
             login_claims = login_claims or self._decode_login_token(request.access_token)
             auth_type = self._auth.get_app_auth_type(app.app_id)
