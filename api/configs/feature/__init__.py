@@ -1746,6 +1746,11 @@ class LoginConfig(BaseSettings):
         description="whether to enable create workspace",
         default=False,
     )
+    AIP_SSO_ENABLED: bool = Field(default=False, description="Whether to enable AIP IAM SSO for web applications")
+    AIP_IAM_BASE_URL: str = Field(default="", description="AIP IAM base URL")
+    AIP_CLIENT_ID: str = Field(default="", description="AIP Agent OAuth client ID")
+    AIP_CLIENT_SECRET: str = Field(default="", description="AIP Agent OAuth client secret")
+    AIP_REDIRECT_URI: str = Field(default="", description="AIP OAuth callback URI")
 
 
 class AccountConfig(BaseSettings):

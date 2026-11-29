@@ -34,6 +34,27 @@ function WebSSOForm() {
   const loginRedirect = resolveWebAppLoginRedirect(redirectUrl, currentOrigin)
 
   useEffect(() => {
+    const aipAccessToken = searchParams.get('aip_access_token')
+    const aipPassport = searchParams.get('aip_passport')
+    if (!aipAccessToken || !aipPassport || !loginRedirect) return
+    const destination = new URL(loginRedirect.target.href)
+    destination.searchParams.delete('aip_access_token')
+    destination.searchParams.delete('aip_passport')
+    window.localStorage.setItem('access_token', aipAccessToken)
+    window.localStorage.setItem(`passport-${loginRedirect.address.kind === 'environment' ? `environment:${loginRedirect.address.code}` : loginRedirect.address.code}`, aipPassport)
+    window.location.replace(destination.href)
+  }, [loginRedirect, searchParams])
+
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_AIP_SSO_ENABLED !== 'true' || !loginRedirect) return
+    const params = new URLSearchParams({
+      app_code: loginRedirect.appCode,
+      redirect_url: loginRedirect.target.href,
+    })
+    window.location.replace(`/api/aip/sso/login?${params.toString()}`)
+  }, [loginRedirect])
+
+  useEffect(() => {
     if (!resolveWebAppLoginRedirect(redirectUrl, window.location.origin))
       replaceLoginRedirect(getClientLoginFallback(), router.replace, basePath)
   }, [redirectUrl, router])

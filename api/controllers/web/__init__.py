@@ -54,6 +54,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
 
     from . import (
         app,
+        aip_sso,
         audio,
         completion,
         conversation,
@@ -77,6 +78,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
 
     return (
         app,
+        aip_sso,
         audio,
         completion,
         conversation,
@@ -101,6 +103,7 @@ def _register_controllers() -> tuple[ModuleType, ...]:
 
 (
     app,
+    aip_sso,
     audio,
     completion,
     conversation,

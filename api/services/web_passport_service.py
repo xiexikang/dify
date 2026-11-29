@@ -85,8 +85,16 @@ class WebPassportService:
             raise WebPassportNotFoundError()
 
         login_claims: WebAppLoginClaims | None = None
+        if request.access_token:
+            try:
+                login_claims = self._decode_login_token(request.access_token)
+            except WebPassportUnauthorizedError:
+                login_claims = None
+            if login_claims is not None and login_claims.auth_type == "aip":
+                self._require_active_web_app(app)
+                return self._exchange_aip_token(app, login_claims)
         if self._auth.is_webapp_auth_enabled():
-            login_claims = self._decode_login_token(request.access_token)
+            login_claims = login_claims or self._decode_login_token(request.access_token)
             auth_type = self._auth.get_app_auth_type(app.app_id)
             if auth_type != WebAppAuthType.PUBLIC:
                 if login_claims is None:
@@ -105,6 +113,32 @@ class WebPassportService:
             }
         )
         return WebPassportResult(access_token=token)
+
+    def _exchange_aip_token(self, app: WebAppRecord, claims: WebAppLoginClaims) -> WebPassportResult:
+        resolution = self._passports.resolve_authenticated_end_user(
+            app,
+            end_user_id=claims.end_user_id,
+            session_id=claims.session_id,
+        )
+        self._require_active_resolution(resolution)
+        if resolution.end_user is None:
+            raise WebPassportNotFoundError()
+        now = self._now()
+        expires_at = int((now + timedelta(minutes=self._access_token_expire_minutes)).timestamp())
+        if claims.exp:
+            expires_at = int(claims.exp)
+        return WebPassportResult(access_token=self._tokens.issue({
+            "iss": app.site_id,
+            "sub": "Web API Passport",
+            "app_id": app.app_id,
+            "app_code": app.app_code,
+            "user_id": claims.user_id,
+            "end_user_id": resolution.end_user.id,
+            "auth_type": "aip",
+            "granted_at": int(now.timestamp()),
+            "token_source": "webapp",
+            "exp": expires_at,
+        }))
 
     def _decode_login_token(self, token: str | None) -> WebAppLoginClaims | None:
         if not token:
