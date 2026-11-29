@@ -7,6 +7,7 @@ from urllib.parse import quote, urlencode, urlparse
 import httpx
 from flask import redirect, request
 from flask_restx import Resource
+from sqlalchemy import select
 
 from configs import dify_config
 from core.app.public_runtime import published_app_filter
@@ -28,13 +29,18 @@ def _safe_redirect(value: str) -> str:
 
 def _app(app_code: str):
     with session_factory.create_session() as session:
-        return session.query(App).join(Site, Site.app_id == App.id).filter(
-            Site.code == app_code,
-            Site.status == AppStatus.NORMAL,
-            App.status == AppStatus.NORMAL,
-            App.enable_site.is_(True),
-            published_app_filter(),
-        ).first()
+        statement = (
+            select(App)
+            .join(Site, Site.app_id == App.id)
+            .where(
+                Site.code == app_code,
+                Site.status == AppStatus.NORMAL,
+                App.status == AppStatus.NORMAL,
+                App.enable_site.is_(True),
+                published_app_filter(),
+            )
+        )
+        return session.scalar(statement)
 
 
 def _configuration_ready() -> bool:

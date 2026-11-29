@@ -10,7 +10,7 @@ import { systemFeaturesQueryOptions } from '@/features/system-features/client'
 import { AccessMode } from '@/models/access-control'
 import { useRouter, useSearchParams } from '@/next/navigation'
 import { resolveWebAppAddress } from '@/service/webapp-address'
-import { webAppLogout } from '@/service/webapp-auth'
+import { setWebAppAccessToken, setWebAppPassport, webAppLogout } from '@/service/webapp-auth'
 import { getClientLoginFallback } from '@/utils/login-redirect'
 import { replaceLoginRedirect } from '@/utils/login-redirect.client'
 import { basePath } from '@/utils/var'
@@ -40,8 +40,8 @@ function WebSSOForm() {
     const destination = new URL(loginRedirect.target.href)
     destination.searchParams.delete('aip_access_token')
     destination.searchParams.delete('aip_passport')
-    window.localStorage.setItem('access_token', aipAccessToken)
-    window.localStorage.setItem(`passport-${loginRedirect.address.kind === 'environment' ? `environment:${loginRedirect.address.code}` : loginRedirect.address.code}`, aipPassport)
+    setWebAppAccessToken(aipAccessToken)
+    setWebAppPassport(loginRedirect.address, aipPassport)
     window.location.replace(destination.href)
   }, [loginRedirect, searchParams])
 
