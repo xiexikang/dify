@@ -1748,8 +1748,8 @@ class LoginConfig(BaseSettings):
     )
     AIP_SSO_ENABLED: bool = Field(default=False, description="Whether to enable AIP IAM SSO for web applications")
     AIP_IAM_BASE_URL: str = Field(default="", description="AIP IAM base URL")
-    AIP_CLIENT_ID: str = Field(default="", description="AIP Agent OAuth client ID")
-    AIP_CLIENT_SECRET: str = Field(default="", description="AIP Agent OAuth client secret")
+    AIP_SSO_SERVICE_SECRET: str = Field(default="", description="AIP Dify client discovery shared secret")
+    AIP_AUTHORIZE_URL: str = Field(default="", description="Browser-accessible AIP authorization URL")
     AIP_REDIRECT_URI: str = Field(default="", description="AIP OAuth callback URI")
 
 

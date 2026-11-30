@@ -54,8 +54,6 @@ class WebPassportRepository(Protocol):
 class WebPassportAuthGateway(Protocol):
     def is_webapp_auth_enabled(self) -> bool: ...
 
-    def is_aip_sso_enabled(self) -> bool: ...
-
     def get_app_auth_type(self, app_id: str) -> WebAppAuthType: ...
 
 
@@ -63,6 +61,10 @@ class WebPassportTokenGateway(Protocol):
     def verify(self, token: str) -> Mapping[str, Any]: ...
 
     def issue(self, payload: Mapping[str, Any]) -> str: ...
+
+
+class ManagedPassportGateway(Protocol):
+    def issue(self, app: WebAppRecord, request: WebPassportRequest) -> WebPassportResult | None: ...
 
 
 class WebPassportService:
@@ -74,17 +76,24 @@ class WebPassportService:
         tokens: WebPassportTokenGateway,
         now: Callable[[], datetime],
         access_token_expire_minutes: int,
+        aip: ManagedPassportGateway | None = None,
     ) -> None:
         self._passports = passports
         self._auth = auth
         self._tokens = tokens
         self._now = now
         self._access_token_expire_minutes = access_token_expire_minutes
+        self._aip = aip
 
     def issue(self, request: WebPassportRequest) -> WebPassportResult:
         app = self._passports.get_active_web_app(request.app_code)
         if app is None:
             raise WebPassportNotFoundError()
+
+        if self._aip is not None:
+            result = self._aip.issue(app, request)
+            if result is not None:
+                return result
 
         login_claims: WebAppLoginClaims | None = None
         if request.access_token:
@@ -92,11 +101,6 @@ class WebPassportService:
                 login_claims = self._decode_login_token(request.access_token)
             except WebPassportUnauthorizedError:
                 login_claims = None
-            if login_claims is not None and login_claims.auth_type == "aip":
-                self._require_active_web_app(app)
-                return self._exchange_aip_token(app, login_claims)
-        if self._auth.is_aip_sso_enabled():
-            raise WebPassportAuthenticationRequiredError("AIP login required.")
         if self._auth.is_webapp_auth_enabled():
             login_claims = login_claims or self._decode_login_token(request.access_token)
             auth_type = self._auth.get_app_auth_type(app.app_id)
@@ -117,32 +121,6 @@ class WebPassportService:
             }
         )
         return WebPassportResult(access_token=token)
-
-    def _exchange_aip_token(self, app: WebAppRecord, claims: WebAppLoginClaims) -> WebPassportResult:
-        resolution = self._passports.resolve_authenticated_end_user(
-            app,
-            end_user_id=claims.end_user_id,
-            session_id=claims.session_id,
-        )
-        self._require_active_resolution(resolution)
-        if resolution.end_user is None:
-            raise WebPassportNotFoundError()
-        now = self._now()
-        expires_at = int((now + timedelta(minutes=self._access_token_expire_minutes)).timestamp())
-        if claims.exp:
-            expires_at = int(claims.exp)
-        return WebPassportResult(access_token=self._tokens.issue({
-            "iss": app.site_id,
-            "sub": "Web API Passport",
-            "app_id": app.app_id,
-            "app_code": app.app_code,
-            "user_id": claims.user_id,
-            "end_user_id": resolution.end_user.id,
-            "auth_type": "aip",
-            "granted_at": int(now.timestamp()),
-            "token_source": "webapp",
-            "exp": expires_at,
-        }))
 
     def _decode_login_token(self, token: str | None) -> WebAppLoginClaims | None:
         if not token:

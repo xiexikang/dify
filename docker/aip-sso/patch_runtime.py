@@ -1,0 +1,79 @@
+"""Apply only AIP composition hooks to the selected runtime image.
+
+The image retains its existing application service assembly. Missing or changed
+anchors fail the build so an upgraded image cannot silently omit SSO checks.
+"""
+
+import sys
+from pathlib import Path
+
+
+def replace_once(source: str, before: str, after: str) -> str:
+    if source.count(before) != 1:
+        raise RuntimeError(f"Expected exactly one runtime anchor: {before!r}")
+    return source.replace(before, after, 1)
+
+
+def patch(root: Path) -> None:
+    composition = root / "extensions/ext_application_services.py"
+    source = composition.read_text()
+    source = replace_once(
+        source,
+        "from services.web_passport_service import WebPassportService",
+        "from services.aip_sso.adapters import AipSsoInfrastructure\n"
+        "from services.aip_sso.service import AipSsoService\n"
+        "from services.web_passport_service import WebPassportService",
+    )
+    source = replace_once(source, "    web_passport: WebPassportService", "    aip_sso: AipSsoService\n    web_passport: WebPassportService")
+    source = replace_once(
+        source,
+        "    app_scoped_end_user_repository = AppScopedEndUserRepo(session_factory=database_client)\n",
+        "    app_scoped_end_user_repository = AppScopedEndUserRepo(session_factory=database_client)\n" + SERVICE_BLOCK,
+    )
+    source = replace_once(
+        source,
+        "app_sessions=PassportWebAppSessionGateway(\n",
+        "app_sessions=PassportWebAppSessionGateway(\n                aip=aip_sso,\n",
+    )
+    source = replace_once(
+        source,
+        "        web_passport=WebPassportService(\n",
+        "        aip_sso=aip_sso,\n        web_passport=WebPassportService(\n            aip=aip_sso,\n",
+    )
+    composition.write_text(source, newline="\n")
+    feature = root / "configs/feature/__init__.py"
+    source = feature.read_text()
+    source = replace_once(source, "\n\nclass AccountConfig", "\n" + CONFIG_BLOCK + "\n\nclass AccountConfig")
+    feature.write_text(source, newline="\n")
+    registry = root / "controllers/web/__init__.py"
+    source = registry.read_text()
+    source = replace_once(source, "api.add_namespace(web_ns)", "from . import aip_sso as aip_sso\n\napi.add_namespace(web_ns)")
+    registry.write_text(source, newline="\n")
+
+
+SERVICE_BLOCK = """    aip_sso = AipSsoService(
+        gateway=AipSsoInfrastructure(
+            database=database_client,
+            redis=redis,
+            end_users=AppScopedEndUserService(end_users=app_scoped_end_user_repository),
+            enabled=dify_config.AIP_SSO_ENABLED,
+            base_url=dify_config.AIP_IAM_BASE_URL,
+            service_secret=dify_config.AIP_SSO_SERVICE_SECRET,
+            redirect_uri=dify_config.AIP_REDIRECT_URI,
+        ),
+        authorize_url=(
+            dify_config.AIP_AUTHORIZE_URL or dify_config.AIP_IAM_BASE_URL.rstrip("/") + "/agent/oauth2/authorize"
+        ),
+        redirect_uri=dify_config.AIP_REDIRECT_URI,
+        passport_ttl=int(dify_config.ACCESS_TOKEN_EXPIRE_MINUTES * 60),
+    )
+"""
+
+CONFIG_BLOCK = """    AIP_SSO_ENABLED: bool = Field(default=False, description="Whether to enable AIP IAM SSO for web applications")
+    AIP_IAM_BASE_URL: str = Field(default="", description="AIP IAM base URL")
+    AIP_SSO_SERVICE_SECRET: str = Field(default="", description="AIP Dify client discovery shared secret")
+    AIP_AUTHORIZE_URL: str = Field(default="", description="Browser-accessible AIP authorization URL")
+    AIP_REDIRECT_URI: str = Field(default="", description="AIP OAuth callback URI")"""
+
+if __name__ == "__main__":
+    patch(Path(sys.argv[1]))

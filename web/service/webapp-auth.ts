@@ -1,6 +1,7 @@
 import type { WebAppAddress } from './webapp-address'
 import { v4 as uuidV4 } from 'uuid'
 import { ACCESS_TOKEN_LOCAL_STORAGE_NAME, PASSPORT_LOCAL_STORAGE_NAME } from '@/config'
+import { clearAipAccessToken, getAipAccessToken } from './aip-sso/storage'
 import { getPublic, postPublic } from './base'
 import { getWebAppPassportKey, getWebAppScopeKey, resolveWebAppAddress } from './webapp-address'
 
@@ -31,7 +32,11 @@ export function completeWebAppAuthorizationRecovery(address: WebAppAddress) {
 }
 
 export function getWebAppAccessToken() {
-  return localStorage.getItem(ACCESS_TOKEN_LOCAL_STORAGE_NAME) || ''
+  return (
+    getAipAccessToken(resolveWebAppAddress()) ||
+    localStorage.getItem(ACCESS_TOKEN_LOCAL_STORAGE_NAME) ||
+    ''
+  )
 }
 
 export function getWebAppPassport(address: WebAppAddress | null) {
@@ -84,6 +89,7 @@ export async function webAppLoginStatus(shareCode: string, userId?: string) {
 }
 
 export async function webAppLogout(address: WebAppAddress | null) {
+  clearAipAccessToken(address)
   clearWebAppAccessToken()
   clearWebAppPassport(address)
   await postPublic('/logout')

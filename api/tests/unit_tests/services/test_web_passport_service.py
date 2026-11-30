@@ -65,9 +65,6 @@ class PassportAuth(WebPassportAuthGateway):
         self.enabled_calls += 1
         return self.enabled
 
-    def is_aip_sso_enabled(self) -> bool:
-        return False
-
     def get_app_auth_type(self, app_id: str) -> WebAppAuthType:
         self.auth_type_calls.append(app_id)
         self.events.append("auth_type")
@@ -268,57 +265,25 @@ def test_issue_exchanges_enterprise_token_after_user_resolution() -> None:
     ]
 
 
-def test_issue_exchanges_aip_token_and_reuses_resolved_end_user() -> None:
-    tokens = PassportTokens()
-    tokens.claims = {
-        "token_source": "webapp_login_token",
-        "auth_type": "aip",
-        "user_id": "aip-user-1",
-        "end_user_id": "stale-end-user",
-        "session_id": "aip:aip-user-1",
-        "exp": 2_000_000_000,
-    }
-    tokens.token = "aip-passport"
-    service, repository, _auth, _tokens = _service(tokens=tokens)
-    repository.resolution = WebPassportEndUserResolution(
-        app_active=True,
-        end_user=EndUserRecord(id="resolved-end-user"),
+def test_issue_delegates_managed_app_to_aip_gateway() -> None:
+    class ManagedApp:
+        def issue(self, app: WebAppRecord, _request: WebPassportRequest):
+            from services.entities.passport_entities import WebPassportResult
+
+            assert app == APP
+            return WebPassportResult(access_token="aip-passport")
+
+    service, repository, auth, tokens = _service()
+    managed_service = WebPassportService(
+        passports=repository,
+        auth=auth,
+        tokens=tokens,
+        now=lambda: NOW,
+        access_token_expire_minutes=60,
+        aip=ManagedApp(),
     )
-
-    result = service.issue(_request(access_token="login-token"))
-
-    assert result.access_token == "aip-passport"
-    assert repository.authenticated_calls == [(APP, "stale-end-user", "aip:aip-user-1")]
-    assert tokens.issue_calls[0]["auth_type"] == "aip"
-    assert tokens.issue_calls[0]["end_user_id"] == "resolved-end-user"
-    assert tokens.issue_calls[0]["exp"] == 2_000_000_000
-
-
-def test_issue_rejects_aip_token_when_end_user_is_not_active_for_app() -> None:
-    tokens = PassportTokens()
-    tokens.claims = {
-        "token_source": "webapp_login_token",
-        "auth_type": "aip",
-        "user_id": "aip-user-1",
-        "end_user_id": "end-user-1",
-        "session_id": "aip:aip-user-1",
-    }
-    service, repository, _auth, _tokens = _service(tokens=tokens)
-    repository.resolution = WebPassportEndUserResolution(app_active=True, end_user=None)
-
-    with pytest.raises(WebPassportNotFoundError):
-        service.issue(_request(access_token="login-token"))
-
-    assert repository.authenticated_calls == [(APP, "end-user-1", "aip:aip-user-1")]
-
-
-def test_issue_requires_aip_login_for_direct_access() -> None:
-    auth = PassportAuth()
-    auth.is_aip_sso_enabled = lambda: True
-    service, _repository, _auth, _tokens = _service(auth=auth)
-
-    with pytest.raises(WebPassportAuthenticationRequiredError, match="AIP login"):
-        service.issue(_request())
+    assert managed_service.issue(_request()).access_token == "aip-passport"
+    assert repository.standard_calls == []
 
 
 def test_issue_requires_session_id_when_enterprise_user_is_missing() -> None:

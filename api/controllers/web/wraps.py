@@ -23,6 +23,7 @@ from repositories.web_passport_repository import get_web_passport_identity
 from services.enterprise.enterprise_service import EnterpriseService, WebAppAccessMode, WebAppSettings
 from services.system_feature_service import SystemFeatureService
 from services.web_passport_gateways import resolve_web_app_auth_type
+from services.web_passport_service import WebPassportAuthenticationRequiredError
 from services.webapp_access_query_service import WebAppAccessAppNotFoundError, WebAppAccessUnavailableError
 
 
@@ -60,13 +61,16 @@ def resolve_web_app_id(app_code: str) -> str:
 def decode_jwt_token(app_code: str | None = None, user_id: str | None = None) -> tuple[App, EndUser]:
     webapp_auth_enabled = SystemFeatureService.is_webapp_auth_enabled()
     if not app_code:
-        app_code = str(request.headers.get(HEADER_NAME_APP_CODE))
+        app_code = request.headers.get(HEADER_NAME_APP_CODE)
     try:
-        tk = extract_webapp_passport(app_code, request)
+        tk = extract_webapp_passport(app_code or "", request)
         if not tk:
             raise Unauthorized("App token is missing.")
         decoded = PassportService().verify(tk)
+        requested_app_code = app_code
         app_code = decoded.get("app_code")
+        if requested_app_code and requested_app_code != app_code:
+            raise Unauthorized("Passport belongs to another application.")
         if not isinstance(app_code, str) or not app_code:
             raise WebAppNotFoundError()
         app_id = decoded.get("app_id")
@@ -79,6 +83,12 @@ def decode_jwt_token(app_code: str | None = None, user_id: str | None = None) ->
         # Validate user_id against end_user's session_id if provided.
         if user_id is not None and end_user.session_id != user_id:
             raise Unauthorized("Authentication has expired.")
+
+        try:
+            if application_services().aip_sso.validate_passport(decoded, app_id, app_code):
+                return app_model, end_user
+        except WebPassportAuthenticationRequiredError as exc:
+            raise WebAppAuthRequiredError(str(exc)) from exc
 
         # for enterprise webapp auth
         app_web_auth_enabled = False

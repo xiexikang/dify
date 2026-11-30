@@ -9,6 +9,7 @@ from libs.helper import RateLimiter, TokenManager
 from libs.passport import PassportService
 from services.account.forgot_password_service import ForgotPasswordSecurityGateway
 from services.account.login_service import ConsoleAuthSecurityGateway
+from services.aip_sso.service import AipSsoService
 from services.enterprise.enterprise_service import EnterpriseService
 from services.entities.auth_audit_entities import LoginFailureReason
 from services.entities.authentication_entities import StoredAuthenticationToken
@@ -174,9 +175,11 @@ class PassportWebAppSessionGateway(WebAppSessionGateway):
         *,
         sessions: WebAppSessionQuery,
         app_access: WebAppAccessGateway,
+        aip: AipSsoService | None = None,
     ) -> None:
         self._sessions = sessions
         self._app_access = app_access
+        self._aip = aip
 
     @override
     def verify(self, *, token: str | None, app_code: str, user_id: str | None) -> bool:
@@ -207,6 +210,8 @@ class PassportWebAppSessionGateway(WebAppSessionGateway):
             return False
 
     def _verify_webapp_auth_claims(self, decoded: dict[str, Any], app_id: str) -> bool:
+        if self._aip is not None and self._aip.validate_passport(decoded, app_id, decoded["app_code"]):
+            return True
         access_mode = self._app_access.get_access_mode(app_id=app_id, app_code=None)
         expected_auth_type = resolve_web_app_auth_type(access_mode)
         source = decoded.get("token_source")

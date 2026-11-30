@@ -126,6 +126,8 @@ from services.agent.observability_contracts import AgentObservability
 from services.agent.roster_package_exporter import RosterAgentPackageExporter
 from services.agent.version_service import AgentVersionService
 from services.agent_tracing_config_service import AgentTracingConfigService
+from services.aip_sso.adapters import AipSsoInfrastructure
+from services.aip_sso.service import AipSsoService
 from services.annotation_command_service import AnnotationCommandService
 from services.annotation_import_service import AnnotationImportLimits, AnnotationImportQuota, AnnotationImportService
 from services.annotation_query import AnnotationQuery
@@ -393,6 +395,7 @@ class ApplicationServices:
     workflow_app_logs: WorkflowAppLogQueryService
     workflow_comments: WorkflowCommentService
     inner_mail: InnerMailService
+    aip_sso: AipSsoService
     web_passport: WebPassportService
     tags: TagApplicationService
     workflow_statistics: WorkflowStatisticQueryService
@@ -582,6 +585,22 @@ def build_application_services(
         rbac_members=rbac.members,
     )
     app_scoped_end_user_repository = AppScopedEndUserRepo(session_factory=database_client)
+    aip_sso = AipSsoService(
+        gateway=AipSsoInfrastructure(
+            database=database_client,
+            redis=redis,
+            end_users=AppScopedEndUserService(end_users=app_scoped_end_user_repository),
+            enabled=dify_config.AIP_SSO_ENABLED,
+            base_url=dify_config.AIP_IAM_BASE_URL,
+            service_secret=dify_config.AIP_SSO_SERVICE_SECRET,
+            redirect_uri=dify_config.AIP_REDIRECT_URI,
+        ),
+        authorize_url=(
+            dify_config.AIP_AUTHORIZE_URL or dify_config.AIP_IAM_BASE_URL.rstrip("/") + "/agent/oauth2/authorize"
+        ),
+        redirect_uri=dify_config.AIP_REDIRECT_URI,
+        passport_ttl=int(dify_config.ACCESS_TOKEN_EXPIRE_MINUTES * 60),
+    )
     file_service = FileService(session_factory=database_client)
     remote_file_service = RemoteFileService(files=file_service)
     passwords = DefaultAccountPasswordHasher()
@@ -777,6 +796,7 @@ def build_application_services(
             ),
             app_access=webapp_access,
             app_sessions=PassportWebAppSessionGateway(
+                aip=aip_sso,
                 sessions=webapp_access_repository,
                 app_access=webapp_access,
             ),
@@ -921,7 +941,9 @@ def build_application_services(
             now=naive_utc_now,
         ),
         inner_mail=InnerMailService(dispatch=enqueue_inner_mail),
+        aip_sso=aip_sso,
         web_passport=WebPassportService(
+            aip=aip_sso,
             passports=WebPassportRepository(
                 session_factory=database_client,
                 generate_session_id=lambda: str(uuid4()),

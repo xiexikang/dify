@@ -1,92 +1,133 @@
 # AIP SSO 的 Dify 改动记录
 
-本记录用于查找 AIP SSO 对 Dify 的改动，辅助后续升级、排查和目录整理。
+本记录用于定位 AIP SSO 的专属代码、Dify 原生挂点和部署文件。核对日期为 2026-11-30，时区为 Asia/Shanghai。配置与部署步骤见 [部署 AIP SSO](aip-sso.md)，实际验证结果见 [AIP SSO 验收](aip-sso-validation.md)。
 
-记录日期为 2026-11-30，时区为 Asia/Shanghai。源码基准为 `b6bec6a0c0`。配置方式见 [AIP SSO 配置](aip-sso.md)。
+## 当前登录流程
 
-测试步骤和实际结果见 [AIP SSO 验收](aip-sso-validation.md)。2026-11-30 的定向测试共 22 项通过，Passport 请求校验与回跳契约存在问题，完整闭环仍待验证。
+1. 用户在 iam-auth 工作台打开 Agent，AIP 检查用户状态、Agent 状态和使用授权，返回 Dify `/api/aip/sso/login` 地址，参数包含发布码和对应发布页回跳路径。
+2. Dify Passport 入口根据发布码解析 App，按 `Agent.backing_app_id` 或 `Agent.app_id` 查找 roster Agent。
+3. Dify 调用 AIP `dify-client`，获得该发布 App 对应的 Agent OAuth client。
+4. 受管应用要求 AIP 登录。`webapp-signin` 调用独立 hook，跳到 Dify `/api/aip/sso/login`。
+5. Dify 保存一次性 state、PKCE verifier、App 和 client 绑定，同时设置 HttpOnly、SameSite=Lax 的事务 Cookie，跳到 AIP 授权地址。
+6. AIP 授权后回调 Dify。Dify 先核对同一浏览器的 Cookie，再消费 state、复核绑定、交换授权码，并调用 userInfo。
+7. Dify 校验 `userId`、`agentId` 和 `clientId`，按租户、App 和 `aip:{userId}` 查找或创建 EndUser。
+8. Dify 把上游 Token 保存在 Redis session，创建有效期 60 秒的一次性票据。
+9. 浏览器通过 callback fragment 接收 `aip_ticket`，携带事务 Cookie POST 兑换。后端匹配应用和原回跳路径，单次消费票据并清除 Cookie，返回本地登录 Token 和 Passport。前端按应用保存、清除 fragment，然后打开发布页面。
+10. 发送消息时，Dify 校验 Passport 的 App 和 AIP 绑定。新建或续期 Passport 时重新调用 userInfo。
 
-## 已有提交
+直接打开受管 Dify 发布页从第 2 步进入同一流程。管理端 Agent 列表的运行入口也可使用该发布页准入流程。
 
-| 提交 | 内容 |
+## ID 对应关系
+
+| 字段 | 含义 |
 | --- | --- |
-| `d0c6fe1d5b` | 接入 AIP 登录与 Dify Passport |
-| `16781e2536` | 补充 Dify SSO 配置说明 |
-| `708bd78674` | 完善发布应用登录会话校验 |
-| `128ea071f9` | 拦截发布应用匿名直达入口 |
-| `b6bec6a0c0` | 补充直达入口与 Agent 映射说明 |
+| AIP Agent ID | AIP 数据库的 Agent 标识，参与 OAuth 和使用授权 |
+| `externalAgentId` | Dify roster Agent UUID |
+| `Agent.backing_app_id` | Agent 对应的实际运行 App UUID，优先于 `Agent.app_id` |
+| `App.id` | Dify 发布运行应用 UUID |
+| `Site.code` | 发布 URL 最后一段，也是 `app_code` |
+| `clientId` | 当前发布 App 对应的 AIP Agent OAuth client |
+| `userId` | AIP 稳定用户标识，组成 `aip:{userId}` |
 
-这组提交涉及以下 8 个文件。清单依据 `git diff --name-status d0c6fe1d5b^..b6bec6a0c0` 核对。
+discovery 请求同时传递 `externalAgentId`、`appId`、`appCode` 和 `redirectUri`。Dify 校验返回的 App、发布码和回调地址，并将 Agent 和 client 绑定写入本地凭证。
 
-## 已改文件与职责
+## 专属实现目录
 
-| 文件 | 改动 | SSO 职责 |
-| --- | --- | --- |
-| [api/configs/feature/__init__.py](../api/configs/feature/__init__.py) | 修改 | 定义 `AIP_SSO_ENABLED`、`AIP_IAM_BASE_URL`、`AIP_CLIENT_ID`、`AIP_CLIENT_SECRET` 和 `AIP_REDIRECT_URI`。 |
-| [api/controllers/web/__init__.py](../api/controllers/web/__init__.py) | 修改 | 在 Web API 控制器加载流程中注册 `aip_sso`。 |
-| [api/controllers/web/aip_sso.py](../api/controllers/web/aip_sso.py) | 新增 | 实现登录、回调、PKCE、state、发布应用检查、AIP Token 交换、userInfo 校验、EndUser 关联和回跳。 |
-| [api/services/web_passport_gateways.py](../api/services/web_passport_gateways.py) | 修改 | 增加 `is_aip_sso_enabled()`，判断 AIP 配置是否启用且完整。 |
-| [api/services/web_passport_service.py](../api/services/web_passport_service.py) | 修改 | 识别 `auth_type="aip"` 的登录 Token，签发 AIP Passport，并在 AIP 启用时要求登录。 |
-| [api/tests/unit_tests/services/test_web_passport_service.py](../api/tests/unit_tests/services/test_web_passport_service.py) | 修改 | 覆盖 Passport 服务中的 AIP Token 兑换与登录要求。 |
-| [web/app/(shareLayout)/webapp-signin/page.tsx](../web/app/(shareLayout)/webapp-signin/page.tsx) | 修改 | 使用 `NEXT_PUBLIC_AIP_SSO_ENABLED` 控制 AIP 登录跳转，接收回调凭证，复用现有方法保存凭证并返回发布页。 |
-| [docs/aip-sso.md](aip-sso.md) | 新增 | 记录环境变量、回调白名单和全局 client 的适用范围。 |
-
-## 现有登录链路
-
-1. 用户在 AIP 管理端 Agent 列表点击“运行”，AIP 检查准入后返回 Dify 发布页地址。
-2. 浏览器打开 Dify 发布页。Dify 通过现有登录与 Passport 流程将用户引导到 `/webapp-signin`。
-3. 登录页携带 `app_code` 和 `redirect_url` 跳到 `/api/aip/sso/login`。
-4. Dify 检查发布应用，生成 PKCE 和有效期为 5 分钟的签名 state，跳到 AIP `/agent/oauth2/authorize`。
-5. AIP 授权后回调 `/api/aip/sso/callback`。Dify 验证 state，再次检查发布应用，并调用 AIP Token 和 userInfo 接口。
-6. Dify 校验 userInfo 中的 `userId` 和 `clientId`，按租户、Dify 应用和 `aip:{userId}` 查找或创建 EndUser。
-7. Dify 签发 `webapp_login_token`，经 `WebPassportService.issue()` 获取 Passport。
-8. 回调返回 `/webapp-signin`，通过 `aip_access_token` 和 `aip_passport` 查询参数传递 Dify 凭证。登录页保存凭证后回到发布页。
-
-直接访问 Dify 发布页也会进入其登录与 Passport 流程。上述链路来自源码追踪，浏览器端到端联调仍待完成。
-
-## 复用的 Dify 接入点
-
-以下文件提供现有能力，位于上述 SSO 提交范围之外。
-
-| 文件 | 当前依赖 |
+| 路径 | 职责 |
 | --- | --- |
-| [api/controllers/web/passport.py](../api/controllers/web/passport.py) | 发布应用的 Passport API 入口。 |
-| [api/repositories/web_passport_repository.py](../api/repositories/web_passport_repository.py) | 发布状态检查，以及租户和应用作用域内的 EndUser 解析。 |
-| [api/services/app_scoped_end_user_service.py](../api/services/app_scoped_end_user_service.py) | 根据外部用户标识查找或创建 EndUser。 |
-| [api/extensions/ext_application_services.py](../api/extensions/ext_application_services.py) | 装配 Passport 与 EndUser 服务，通过 `application_services()` 提供访问。 |
-| [api/libs/passport.py](../api/libs/passport.py) | Token 签名与验证。 |
-| [api/controllers/web/wraps.py](../api/controllers/web/wraps.py) | 发布应用 API 请求的 Passport 校验。 |
-| [api/services/system_feature_service.py](../api/services/system_feature_service.py) | Enterprise WebApp Auth 能力判断。 |
-| [web/service/webapp-auth.ts](../web/service/webapp-auth.ts) | 浏览器凭证存储和 Passport 请求。 |
-| [web/app/(shareLayout)/webapp-signin/login-redirect.ts](../web/app/(shareLayout)/webapp-signin/login-redirect.ts) | 登录回跳地址解析。 |
-| [web/app/(shareLayout)/components/splash.tsx](../web/app/(shareLayout)/components/splash.tsx) | 发布应用初始化与登录引导。 |
+| `api/services/aip_sso/__init__.py` | 独立后端包入口 |
+| `api/services/aip_sso/service.py` | OAuth、PKCE、浏览器事务绑定、一次性 state 与票据、App 绑定、登录会话及 Passport 编排 |
+| `api/services/aip_sso/adapters.py` | SQLAlchemy、Redis、JWT、SSRF 代理及 AIP HTTP 适配 |
+| `web/service/aip-sso/use-login.ts` | 按应用查询纳管状态、发起登录、接收票据并向后端兑换凭证、回到发布页 |
+| `web/service/aip-sso/storage.ts` | 按 WebApp scope 存取 AIP 本地登录 Token |
+| `docker/aip-sso/Dockerfile` | 基于现有 API 镜像构建 AIP SSO 镜像 |
+| `docker/aip-sso/web.Dockerfile` | 复用现有 Node 工作区依赖，仅复制 Web 源码并构建自定义 Web 镜像 |
+| `docker/aip-sso/web.Dockerfile.dockerignore` | 将 Web 构建上下文收窄到工作区清单、共享包和 Web 源码 |
+| `docker/aip-sso/patch_runtime.py` | 对运行镜像的配置、路由和装配添加局部挂点 |
+| `docker/aip-sso/compose.override.yaml` | API 与 Web 自定义镜像、构建参数和私有环境文件 |
+| `docker/aip-sso/sso.env.example` | 五项后端 SSO 配置模板 |
 
-## 独立目录的分析结论
+后端 service 通过 gateway 依赖现有系统能力，导入边界由 `api/.importlinter` 记录。
 
-建议的目录组织为 `api/services/aip_sso/` 和 `web/features/aip-sso/`，分别适配 Python API 与 TypeScript Web。该建议处于分析阶段，当前实现仍位于“已改文件与职责”表中的路径。
+## Dify 原生挂点
 
-| 可集中到专属目录的逻辑 | 需要保留的 Dify 接入点 |
+| 文件 | 本次职责 |
 | --- | --- |
-| OAuth、PKCE、state、AIP Token 与 userInfo 调用、身份关联编排。 | Web 路由注册，以及薄路由入口。 |
-| AIP 配置完整性和应用准入策略。 | `dify_config` 配置定义与 Passport 签发调用。 |
-| AIP Passport 专属处理。 | Passport 签发服务与发布应用 API 请求校验。 |
-| 前端 AIP 跳转、回调凭证处理。 | `/webapp-signin` 页面对专属组件或函数的调用。 |
+| `api/configs/feature/__init__.py` | 五项 SSO 配置，删除旧全局 client 配置 |
+| `api/controllers/web/__init__.py` | 注册 `aip_sso` Web 路由，沿用前次已有挂点 |
+| `api/controllers/web/aip_sso.py` | status、login、callback、exchange 的薄 HTTP transport，事务 Cookie、错误转换和 no-store |
+| `api/extensions/ext_application_services.py` | 装配 AIP service 及基础设施，并注入 Passport 和发布应用认证 gateway |
+| `api/services/web_passport_service.py` | 在现有 Passport 签发流程委派受管应用处理 |
+| `api/services/web_passport_gateways.py` | 删除旧全局 `is_aip_sso_enabled` 判断 |
+| `api/services/web_authentication_adapters.py` | 在现有发布应用会话认证入口调用 AIP Passport 校验 |
+| `api/controllers/web/wraps.py` | 校验请求发布码与 Passport 绑定，再执行 AIP Passport 检查 |
+| `web/app/(shareLayout)/webapp-signin/page.tsx` | 调用 AIP 独立 hook 并使用现有等待、错误组件 |
+| `web/service/webapp-auth.ts` | 获取当前应用的 AIP 本地登录 Token，退出时清理当前应用 Token |
+| `api/.importlinter` | 声明 AIP service 导入边界 |
+| `docker/.gitignore` | 忽略 `.env.aip-sso.local` 私有配置 |
+| `.dockerignore` | 排除本地环境配置、虚拟环境、运行数据和索引，限制源码构建上下文 |
 
-目录集中方案继续调用现有 EndUser、Passport、数据库和凭证存储能力。若专属服务需要依赖注入，装配位置为 `ext_application_services.py`。具体函数边界和迁移文件范围需在实施时确定。
+`api/services/system_feature_service.py` 的 Enterprise 开关继续由现有功能判断管理。
 
-AIP 侧可以承接身份、Agent 映射和授权判断。Dify 侧仍承担发布应用识别、用户会话建立以及 Passport 准入。源码检查范围内尚未发现可直接承接这整段流程的认证插件接口。
+## 复用能力
 
-## 已知限制与待验证问题
-
-| 项目 | 当前源码表现与验证状态 |
+| 文件 | 能力 |
 | --- | --- |
-| 社区版 Passport 接受路径 | `_exchange_aip_token()` 签发 `token_source="webapp"`。`wraps.py` 中 `_validate_webapp_token()` 在 Enterprise WebApp Auth 未启用或应用为公开模式时拒绝该来源。`is_webapp_auth_enabled()` 仅在 Enterprise 版返回启用。2026-11-30 执行原校验函数已复现 `Unauthorized`，部署后的真实请求待验证。 |
-| 回跳处理 | 后端 `_safe_redirect()` 接受本地相对路径，拒绝同源绝对地址。前端回跳解析允许同源绝对地址，保存回调凭证时又使用无 base 的 `new URL(loginRedirect.target.href)`。需对相对和同源绝对地址分别联调。 |
-| 多 Agent 映射 | 使用一个全局 AIP OAuth client，回调校验 `userId` 与 `clientId`。具体 Dify `app_code` 与 AIP `agentId` 的对应校验仍待实现。 |
-| 直接访问范围 | AIP 配置启用且完整时，`WebPassportService.issue()` 对全部 WebApp 要求 AIP 登录。当前判断缺少按应用区分是否受 AIP 纳管的条件。 |
-| 撤权生效时点 | 当前 Dify Passport 签发和请求路径依靠本地凭证，没有在每次请求或兑换 Passport 时回查 AIP。已签发凭证按 `exp` 过期。签发的新 Passport 沿用登录 Token 的有效期。 |
-| 真实闭环 | 首次登录、重复登录、多用户与多 Agent 隔离、直接访问、撤权及发消息仍需要浏览器端到端验证。现有 Passport 单元测试的覆盖范围见“已改文件与职责”。 |
+| `web/Dockerfile` | 原生 Web 构建结构和 4096 MiB Node 构建堆配置的来源 |
+| `api/controllers/web/passport.py` | Passport API 入口和既有错误契约 |
+| `api/repositories/web_passport_repository.py` | 发布 App、Site、tenant 解析 |
+| `api/services/app_scoped_end_user_service.py` | 按租户、App 和外部用户标识解析 EndUser |
+| `api/libs/passport.py` | 现有 JWT 签发与验证 |
+| `api/core/helper/ssrf_proxy.py` | 现有 SSRF 代理出站请求 |
+| `web/service/webapp-address.ts` | 发布页面地址和应用作用域解析 |
+| `web/app/(shareLayout)/webapp-signin/login-redirect.ts` | 现有登录回跳解析 |
 
-## 本次文档记录
+## 部署与升级范围
 
-本次新增 `docs/aip-sso-changes.md`，并在 `docs/aip-sso.md` 添加本文入口。文档核对包括源码路径、基准提交文件清单和 Markdown 相对链接。后续实现、迁移或修复 SSO 时，可沿用本记录补充提交与文件职责。
+本地 API 基础镜像为 `langgenius/dify-api:1.20.0`。部署 overlay 复制专属包、薄控制器、Passport service 和 gateway、发布应用认证 adapter、wraps。装配、配置及路由注册使用脚本局部补丁。升级时逐一比较这些文件与目标镜像。
+
+`patch_runtime.py` 的每个锚点要求恰好出现一次。脚本可对从镜像提取的文件副本运行，核对装配、配置、路由三处结果。源码与运行镜像之间存在其他任务的版本差异，因此装配文件的部署补丁保留镜像原有内容。
+
+Web 源码通过 `aip-sso/web.Dockerfile` 构建。该文件沿用原生 `web/Dockerfile` 的 Node 工作区安装、4096 MiB 构建堆和生产运行结构，在 builder 阶段只复制 `web` 源码，并由同目录的 `web.Dockerfile.dockerignore` 限制构建上下文。原生 `web/Dockerfile` 保持不变，部署使用 `aip-sso/compose.override.yaml` 指定的自定义 Web 镜像。
+
+私有配置使用 `docker/.env.aip-sso.local`。Redis key 前缀为 `aip:sso:state:`、`aip:sso:ticket:` 和 `aip:sso:session:`。state 为 300 秒，票据为 60 秒，session 使用 AIP Token 返回的有效期。事务 Cookie 名为 `aip_sso_transaction`，有效期 300 秒、HttpOnly、SameSite=Lax、`Path=/api/aip/sso`，HTTPS 请求设置 Secure。
+
+回跳形式为 `/webapp-signin?redirect_url=<原回跳路径>#aip_ticket=<票据>`。`POST /api/aip/sso/exchange` 接受 JSON `{ticket, app_code, redirect_url}`，要求同一事务 Cookie。成功返回 `{access_token, passport}`，同时删除 Cookie。凭证交付响应使用 `Cache-Control: no-store`。
+
+## 权限生效时点
+
+| 变更 | 校验位置与生效时点 |
+| --- | --- |
+| 未授权用户、停用用户、用户撤权 | 授权和 userInfo 拒绝，新建或续期 Passport 时生效。已有 Passport 按 `exp` 过期 |
+| Agent 停用、取消纳管、上游失效 | AIP discovery 拒绝，下一次发布应用请求可生效 |
+| App、Agent 或 client 绑定变化 | callback、Passport 新建续期及消息请求均拒绝旧绑定 |
+| 无有效登录或使用匿名 Passport | 受管应用认证入口拒绝 |
+| 从未纳管的应用 | 继续原有应用认证路径 |
+
+上述 Agent 状态校验依赖 AIP discovery 对已有绑定返回拒绝。取消纳管保留 OAuth 绑定，Dify 来源 Agent 受现有删除限制，上游删除先处理 Dify 再清理绑定。
+
+## 调用约束
+
+登录入口接受已发布应用的 `app_code` 和指向同一发布码的站内回跳路径。AIP discovery 必须返回与 App、发布码和回调地址一致的 client 绑定。未纳管响应允许绑定字段显式为 null。回调要求与 state 匹配的浏览器事务 Cookie、有效且未消费的 state、有效授权码及匹配 Agent 的 userInfo。
+
+成功回调后，Redis 保存上游会话，EndUser 归属当前 tenant 与 App。票据兑换要求同一浏览器、相同 App 和原回跳路径，成功后本地登录 Token 和 Passport 绑定同一用户、App、Agent 与 client。错误浏览器的回调或兑换均在消费前拒绝。消费成功的 state 和票据保持失效。Passport 新建续期必须通过当前 AIP userInfo，消息请求必须通过当前 App 与 Agent 绑定校验。
+
+定向 service 测试验证上述流程及拒绝分支，镜像副本补丁检查验证装配锚点。HTTP、签名、数据库及浏览器行为由真实联调记录证明。
+
+## 验证记录入口
+
+`api/tests/unit_tests/services/test_aip_sso_service.py` 测试实际 SSO service，外部 gateway 使用内存实现。测试覆盖首次登录、重复身份、多应用隔离、state 单次消费、浏览器 Cookie 缺失及错误、票据浏览器/App/回跳绑定与重放、绑定变化、匿名阻断及续期撤权。`api/tests/unit_tests/services/test_web_passport_service.py` 验证现有 Passport 委派及原有应用行为。`api/tests/unit_tests/services/test_aip_sso_adapters.py` 验证 AIP 未纳管响应的真实 schema。
+
+2026-11-30 定向执行 service 和 Passport 两份测试共 29 项通过，其中包括本轮新增的 6 项浏览器及票据绑定检查。测试依赖隔离执行时存在 `pytest-env` 缺失导致的配置警告。真实 HTTP、JWT、数据库、浏览器回跳和发消息的结果由 [AIP SSO 验收](aip-sso-validation.md) 记录。
+
+## 历史提交
+
+| 提交 | 历史内容 |
+| --- | --- |
+| `d0c6fe1d5b` | 初始 AIP 登录与 Passport |
+| `16781e2536` | 初始配置说明 |
+| `708bd78674` | 发布应用会话校验 |
+| `128ea071f9` | 发布页匿名入口拦截 |
+| `b6bec6a0c0` | 直达入口与 Agent 映射说明 |
+
+本轮将全局 client 迁移为按应用 discovery，并完成独立目录组织。最新提交以 `git log --oneline -- api/services/aip_sso web/service/aip-sso docker/aip-sso` 为准。

@@ -1,120 +1,141 @@
-# AIP SSO 验收步骤与本地结果
+# AIP 工作台 SSO 验收
 
-本文用于验证用户从 AIP 管理端 Agent 列表进入 Dify 发布页，完成 AIP 登录、用户关联、Agent 准入和发消息。执行日期为 2026-11-30，时区为 Asia/Shanghai，源码基准为 `ca84998a18`。
+更新于 2026-11-30。部署方式见 [配置文档](aip-sso.md)，源码挂点见 [改动清单](aip-sso-changes.md)。
 
-配置见 [AIP SSO 配置](aip-sso.md)，源码改动见 [Dify 改动记录](aip-sso-changes.md)。
+## 验收对象
 
-## 本轮实际结果
+| 项目 | 当前联调对象 |
+| --- | --- |
+| 工作台 | `http://10.30.1.53:2224` |
+| iam-auth | `http://localhost:9090/auth` |
+| 容器访问 iam-auth | `http://host.docker.internal:9090/auth` |
+| AIP Agent | `23`，`agent-11-30` |
+| Dify Agent UUID | `01a22a23-c208-7abd-8f6d-57b278c03624` |
+| Dify backing App | `2b16972f-d7f7-4e84-b91c-090a94000521` |
+| Site code | `RezTz37lTNSnaRU2` |
+| 发布页面 | `http://localhost/agent/RezTz37lTNSnaRU2` |
+| OAuth callback | `http://localhost/api/aip/sso/callback` |
 
-本轮验收结论为未通过。完整浏览器登录与发消息仍待执行。
+用户 715 是前期入口和安全边界检查的合法身份。最终完整 OAuth、Passport 和消息验收使用用户 574。多用户隔离使用正常 API 创建的临时用户 1004，验收完成后已删除临时用户和授权。
 
-| 检查 | 实际结果 | 判定 |
-| --- | --- | --- |
-| AIP 前端 `http://localhost:1110` | HTTP 200。 | 可访问 |
-| AIP 管理后端 `http://localhost:9999/api` | 最初连接被拒，复查返回 HTTP 200。只确认服务可达。 | 已恢复可达 |
-| AIP 认证服务 9090 | `/auth/agent/oauth2/authorize` 可达，无参数探测返回业务错误。 | OAuth 成功流程待验证 |
-| Dify 部署 | API 和 Web 使用 `langgenius/dify-api:1.20.0`、`langgenius/dify-web:1.20.0` 镜像。API 仅挂载 storage，Web 无源码挂载。API 内缺少 `controllers/web/aip_sso.py`。 | 当前服务未加载本次实现 |
-| SSO 配置 | API 的五项 `AIP_*` 配置及 Web 的 `NEXT_PUBLIC_AIP_SSO_ENABLED` 均未设置。 | 配置缺失 |
-| Dify SSO 登录地址 | `/api/aip/sso/login?app_code=jcboNswKVWmbgHAr&redirect_url=%2Fchat%2FjcboNswKVWmbgHAr` 返回 HTTP 404。 | 失败 |
-| 匿名 Passport | 无登录凭证，携带 `X-App-Code: jcboNswKVWmbgHAr` 调用 `GET /api/passport`，返回 HTTP 200 且包含 `access_token`。 | 当前服务仍允许匿名签发 |
-| 当前源码定向测试 | `test_web_passport_service.py` 与 `test_web_passport_gateways.py` 共 22 项通过。 | 通过，范围见下文 |
-| 当前源码 Passport 请求校验 | `_validate_webapp_token({"auth_type": "aip", "token_source": "webapp"}, False, False)` 抛出 `Unauthorized`，消息为 `webapp token expired.`。 | 已复现函数冲突 |
-| 当前源码回跳校验 | `_safe_redirect("http://localhost/chat/jcboNswKVWmbgHAr")` 抛出 `ValueError`。相对路径 `/chat/jcboNswKVWmbgHAr` 被接受。前端解析允许同源绝对地址。 | 前后端回跳契约存在冲突 |
-| 前端相对路径回跳表达式 | 在 Node 中执行当前回调所用表达式 `new URL('/chat/jcboNswKVWmbgHAr')`，抛出 `TypeError`。 | 已复现表达式错误，页面流程待验证 |
-| 浏览器操作 | Chrome 窗口选择报归属错误，内置浏览器页面连接超时。 | 本轮未完成页面操作 |
-| 首登、复登、身份隔离、撤权与发消息 | 当前部署和源码问题阻塞完整链路。 | 待执行 |
+## 流程验收
 
-匿名 Passport 的结果对应当前运行镜像。源码测试对应工作区实现，两者应按各自验证对象解读。
+1. 工作台调用 `POST /auth/work/enter-user-agent`，请求体为 `{"id":23}`。
+2. AIP 核验用户、Agent 使用授权、Agent 启停与纳管状态，并读取 Dify 发布映射。
+3. 入口返回 `/api/aip/sso/login?app_code=RezTz37lTNSnaRU2&redirect_url=/agent/RezTz37lTNSnaRU2`。
+4. Dify 从 AIP discovery 获取该应用已有的 Agent OAuth client，生成一次性 state、PKCE verifier 和 HttpOnly 事务 Cookie。
+5. AIP 复用工作台登录态完成授权码流程，Dify 回调并校验浏览器 Cookie、state、授权码、userInfo、App、Agent 和 client。
+6. Dify 以 `external_user_id=aip:{userId}` 在 tenant 和 App 作用域查找或创建 EndUser。
+7. Dify 只向前端返回 60 秒一次性票据。前端在同一浏览器提交票据、发布码和原回跳路径，通过 `/api/aip/sso/exchange` 取得按应用隔离的本地 Token 和 Passport。
+8. 前端清理 fragment 后进入发布对话页。首次和重复登录均复用同一 EndUser。
 
-### 定向测试的执行范围
+## 自动化结果
 
-本机缺少 API 虚拟环境，本轮使用 API 容器已有 Python 和依赖。在容器临时目录中装载当前工作区的 Passport service、gateway 和 entities，执行上述两个现有测试文件。测试沿用原有测试替身，隔离了全仓 `conftest`。最近一次输出为 `22 passed, 1 warning in 0.12s`，退出码为 0。
+### AIP 后端
 
-函数冲突通过 AST 提取当前源码的原函数并执行复现。该检查覆盖函数行为，部署后的 HTTP 行为需要继续验证。
-
-具备本地 API 开发依赖后，在 Dify 根目录按仓库约定重跑定向测试。
+2026-11-30 定向 Maven test lifecycle 通过 60 项。
 
 ```powershell
-uv run --project api pytest api/tests/unit_tests/services/test_web_passport_service.py api/tests/unit_tests/services/test_web_passport_gateways.py -q
+& 'G:\www-dabai\IAM\cclawd-auth\apache-maven-3.9.6\bin\mvn.cmd' -o -pl iam-auth,iam-console -am '-Dtest=AgentOAuthPkiProxyTest,DifyAgentManagementConfigTest,AgentServiceDifyEntryTest' '-Dsurefire.failIfNoSpecifiedTests=false' '-DskipTests=false' test
 ```
 
-该标准本机命令待开发依赖安装后执行。完整后端集成测试遵循仓库 CI 流程。
+iam-auth 已以新代码运行，监听 9090。工作台入口、逐应用 discovery、用户和 Agent 状态、授权、停用、取消纳管及恢复检查均已连接真实服务与数据库执行。
 
-## 验收准备
+### Dify service 与 Passport
 
-1. 确认 API 和 Web 部署包含 SSO 提交。API 容器应具有 `controllers/web/aip_sso.py`，Web 构建时应设置 `NEXT_PUBLIC_AIP_SSO_ENABLED=true`。
-2. 按配置文档设置 API 的 `AIP_SSO_ENABLED`、`AIP_IAM_BASE_URL`、`AIP_CLIENT_ID`、`AIP_CLIENT_SECRET` 和 `AIP_REDIRECT_URI`。直连本地认证服务时，核对根地址是否包含 `/auth`。容器内的 AIP 地址需能从容器访问。
-3. 在 AIP OAuth client 中登记完全一致的回调白名单。记录对应 AIP Agent ID、client ID、Dify Agent UUID、App UUID、Site code 和发布 URL。凭据保存在现有安全配置中。
-4. 准备一个有权使用目标 Agent 的测试用户，以及一个无权使用目标 Agent 的测试用户。涉及停用、撤权、取消纳管和上游失效的用例使用可恢复的测试对象，并记录原状态。
-5. 确认目标应用已发布且可运行，模型配置可用。数据库中的 `enable_site=true` 和 `status=normal` 仍需结合发布快照及真实消息请求确认。
-6. 修复本轮发现的 Passport 校验冲突与回跳处理问题后，依次执行以下用例。每次记录用户、Agent、时间、可观察结果和服务错误码。日志及截图中的 token、code、state 和 secret 应脱敏。
+`api/services/aip_sso` 的 service、adapter 和 Passport 定向测试通过 29 项，覆盖成功登录、未纳管显式 null 契约、浏览器 Cookie、跨浏览器请求、票据与回调重放、App 与回跳路径绑定、EndUser 复用和 Passport 重建。
 
-### 已核对的 Dify 映射
+最终 API 运行镜像还使用真实 `ClientResponse` schema 验证了三种 discovery 输入：
 
-以下映射通过本地 PostgreSQL 只读查询确认。AIP Agent 与 OAuth client 的对应关系仍待核对。
+- 未纳管且绑定字段显式为 null。
+- 已纳管且完整绑定匹配。
+- 已纳管但绑定缺失或被拒绝。
 
-| Dify 名称 | Dify Agent UUID | `backing_app_id` / App UUID | Site code |
-| --- | --- | --- | --- |
-| 测试Agent111 | `01a20c25-ed04-74df-b668-cb1bcff4993f` | `b97eb956-c2b4-4608-bce8-e68b64a265d8` | `jcboNswKVWmbgHAr` |
-| 联调测试Agent-20261126-1424 | `01a21687-c3bd-784e-bc3c-4150b90bb4c6` | `ee8f487d-17dc-4549-99b9-79a534f29d93` | `gUWraNYVgD1rrhZM` |
+Ruff、Python 编译和 `git diff --check` 通过。
 
-核对映射时，在数据库执行以下只读查询。
+### 工作台前端
 
-```sql
-select g.id, g.name, g.backing_app_id, s.code
-from agents g
-left join sites s on s.app_id = g.backing_app_id
-order by g.created_at;
-```
+工作台 `pnpm build:dist` 通过。首页和 Agent 广场均调用工作台进入接口。Dify 返回 URL 时跳转 SSO，否则继续使用原生聊天页。完整类型检查有 5 项既有错误，位于本次未修改的文件。
 
-## 按用户入口验证
+## 真实 OAuth 与用户关联
 
-| 用例 | 操作 | 预期结果 |
+用户 574 的完整流程已通过：
+
+- 工作台可见 Agent 23。
+- Dify login 返回 302 到 AIP Agent OAuth authorize。
+- AIP 授权、换码和 userInfo 校验通过。
+- Dify callback 返回一次性票据，URL 中没有 AIP access token 或 Passport。
+- 同浏览器票据交换成功，生成的 Passport 包含正确的 AIP user、EndUser、App 和 Agent。
+- Passport 续期成功，上述绑定保持不变。
+- 新会话再次登录用户 574，继续使用同一 EndUser `4a233695-3c70-4921-b178-c265677cf262`。
+
+多用户隔离使用临时用户 1004 完成。其 EndUser 为不同的 `de05a2a1-c70d-4830-980d-0aeb7fa7fa70`，与用户 574 的会话重叠数为 0。临时用户再次登录复用其自身 EndUser，临时授权和用户随后删除。
+
+## 安全边界
+
+以下请求均被 Dify 拒绝，且没有建立新会话：
+
+| 场景 | 实际结果 |
+| --- | --- |
+| 匿名申请 Passport | 401 `web_sso_auth_required` |
+| 缺少发起浏览器 Cookie 的 callback | 401 |
+| 缺少发起浏览器 Cookie 的票据交换 | 401 |
+| 错误 state | 401 |
+| 重放 callback | 401 |
+| 重放票据 | 401 |
+| 改写 ticket 的 App | 401 |
+| 改写 ticket 的回跳路径 | 401 |
+| 使用应用 A 的 Passport 访问应用 B | 401 |
+| 使用应用 A 的 login token 访问应用 B | 401 |
+| 外部或错误回跳地址 | 400 |
+
+无登录态直接打开受管发布页，最终进入 `http://10.30.1.53:2224/agent/login?context=...`，页面标题为“智能体登录”，显示账号和密码输入框。匿名 `/api/passport` 请求返回 401，不能沿用匿名会话。
+
+## Agent 与用户状态
+
+每项状态变更均先保存原值，验证后恢复，并再次确认工作台入口成功。
+
+| 场景 | 入口或 Passport 重建 | 已签发 Passport 的消息请求 |
 | --- | --- | --- |
-| 首次从 AIP 进入 | 在干净浏览器会话中登录 AIP。进入管理端 Agent 列表，对已授权且已发布的 Dify Agent 点击“运行”。 | AIP 调用 `/api/agent/dify-entry`。新窗口经过 Dify 登录页、AIP 授权、Dify 回调后进入对应发布页。应用与所点 Agent 映射一致。 |
-| 发送消息 | 在上述发布页发送带有唯一测试标记的问题，等待响应完成。 | 消息请求成功，显示完整回复。对话关联当前用户对应的 EndUser，流式请求完成且无 401 或登录循环。 |
-| 重复登录 | 记录该用户在该应用的 EndUser ID。退出并重新完成 AIP 登录，再次点击“运行”。 | 复用相同 EndUser ID。相同租户、应用和外部用户标识的记录数量保持为 1。 |
-| 多用户隔离 | 使用另一个独立浏览器会话登录第二名已授权用户，进入相同 Agent 并发送消息。 | 两名用户各有自己的 EndUser，对话记录按用户隔离。 |
-| 多 Agent 隔离 | 仅给用户授予 Agent A，分别从 AIP 入口及直接 URL 访问 Agent A、Agent B，再用 A 的凭证请求 B。 | A 可使用，B 被拒绝。凭证与目标应用绑定。当前全局 client 缺少逐应用 AIP Agent 绑定，该用例仍有实现缺口。 |
-| 直接访问 | 在无痕窗口打开目标 Dify 发布 URL，例如 `http://localhost/chat/jcboNswKVWmbgHAr`。 | 进入 AIP 登录与授权流程。成功后返回原应用，匿名请求无法取得可用 Passport。 |
-| 回跳相对路径 | 使用 `redirect_url=/chat/<site-code>` 完成登录。 | 回调保存凭证后返回目标发布页。前端当前使用无 base 的 `new URL(loginRedirect.target.href)`，此用例需特别检查浏览器异常。 |
-| 同源绝对回跳 | 使用与 Dify 同源的完整发布 URL 作为 `redirect_url`。 | 前后端采用一致契约并返回目标应用。当前后端 `_safe_redirect` 拒绝该地址，已复现函数行为。 |
+| 用户停用 | 工作台返回 `8006`，Passport 重建返回 401 | 按现有 Passport TTL 保留 |
+| 用户撤销直接授权 | 工作台返回 `74016`，Passport 重建返回 401 | 按现有 Passport TTL 保留 |
+| Agent 停用 | 工作台、Passport 重建均返回 401 | 下一次消息请求返回 401 |
+| Agent 取消纳管 | 工作台、Passport 重建均返回 401 | 下一次消息请求返回 401 |
+| 上游取消发布 | 工作台、Passport 重建均返回 401 | 下一次消息请求返回 401 |
+| 恢复状态 | 工作台、Passport 重建成功 | 恢复后可继续使用 |
 
-重复登录前后可执行以下只读查询。将示例 UUID 换成目标 App UUID，将 `<AIP用户ID>` 换成实际稳定用户 ID。
+用户撤权对已签发 Passport 的生效上限为其 `exp`，并受上游 Token 有效期约束。Agent 停用、取消纳管和上游失效会在下一次发布应用请求时重新 discovery，因此可以提前结束旧 Passport 的继续使用。
 
-```sql
-select id, tenant_id, app_id, type, session_id, external_user_id
-from end_users
-where app_id = 'b97eb956-c2b4-4608-bce8-e68b64a265d8'
-  and external_user_id = 'aip:<AIP用户ID>';
-```
+## 真实消息
 
-## 验证授权和失效
+真实浏览器已使用用户 574 的持久登录态完成工作台首页卡片点击，同窗口经过 AIP OAuth 和 Dify 回调后进入 `http://localhost/agent/RezTz37lTNSnaRU2`。页面标题为 `agent-11-30 - Dify`，聊天输入框和发送按钮正常显示。
 
-对状态变更用例先记录原状态，执行后恢复，再确认正常用户能够重新进入。
+浏览器随后直接打开发布页并发送“请只回复‘浏览器SSO联调成功’。”。页面真实请求 `/api/chat-messages`，收到 `agent_thought`、`agent_message`、`message` 和 `message_end`，最终回复为“浏览器SSO联调成功”，没有流式错误。该次会话为 `5042c16d-42ee-4781-b30c-536dd6896f0c`，消息为 `ff448c09-4673-429a-b562-8995a3ec80f3`，数据库归属用户 574 的 EndUser `4a233695-3c70-4921-b178-c265677cf262`。
 
-| 用例 | 操作 | 预期结果 |
-| --- | --- | --- |
-| 未授权用户 | 使用无目标 Agent 权限的用户，从 AIP 和 Dify 直达入口各完成一次访问尝试。 | 两个入口都在授权阶段拒绝准入，页面显示可理解的原因。 |
-| 用户停用 | 停用测试用户，清理该测试浏览器的 Dify 凭证，重新发起 OAuth。 | AIP 拒绝授权，Dify 无法建立新会话。 |
-| Agent 停用 | 停用测试 Agent，清理测试浏览器凭证，再从两个入口访问。 | AIP 拒绝授权或进入请求，Dify 无法建立新会话。 |
-| 取消纳管 | 对可恢复的测试 Agent 取消 AIP 纳管，再直接访问其 Dify 发布页。 | 拒绝为该应用建立新的 AIP 授权会话。逐应用纳管绑定需要实现并验证。 |
-| 上游失效 | 对测试对象撤销发布或使其上游不可用，再从两个入口访问。 | 返回应用不可用或准入失败，回调检查拒绝为失效应用建立会话。 |
-| 存量会话撤权 | 用户先登录成功。记录登录 token 与 Passport 的 `exp` 时间，撤销 Agent 权限后，用原会话发请求、用原 login token 兑换 Passport，再清理凭证重新 OAuth。 | 记录三个阶段各自结果。当前实现依赖本地凭证，原 login token 兑换 Passport 沿用其 `exp`，撤权应在新 OAuth 时被 AIP 拒绝。存量凭证按有效期失效。 |
-| 凭证到期 | 等待上述 `exp` 后重试请求及 Passport 兑换，再尝试以已撤权用户登录。 | 过期凭证被拒绝，重新授权也被拒绝。 |
+自动化 HTTP 联调第一次冷启动还遇到过 Agent Backend `create_run_sync` 的 30 秒传输超时，执行完成后端已接受请求，但 API 已先返回超时。随后重新申请 Passport 并发送测试问题成功。该超时发生在 Agent Backend 建 run 的传输层，与 SSO、Passport 或授权准入无关。
 
-当前实现使用一个全局 OAuth client，SSO 配置完整时对所有 WebApp 要求 AIP 登录。逐应用的纳管范围和 AIP Agent 授权对应关系仍待实现。多 Agent 与取消纳管用例需要在这些对应关系完成后验收。
+成功消息的会话为 `db4880cc-e7fb-4c96-8e08-bffbafe8fa39`，消息为 `67c76dec-d623-4e9b-a470-52afffd0131a`。该超时发生在 Agent Backend 建 run 的传输层，与 SSO、Passport 或授权准入无关。
 
-## 验证回调失败
+本次不改造模型、知识库、API 工具和 MCP 的运行时资源授权。资源执行入口及逐次审计留给后续阶段。
 
-| 用例 | 操作 | 预期结果 |
-| --- | --- | --- |
-| 缺参数 | 在已启用 SSO 的部署访问 `/api/aip/sso/callback`，分别省略 `code`、`state`。 | HTTP 400，返回 `INVALID_CALLBACK`，无新登录会话。 |
-| state 无效 | 修改一次有效流程的 state，或在 5 分钟后继续回调。 | 拒绝回调，凭证签名或有效期校验失败，页面可理解失败原因。实际 HTTP 错误映射需联调确认。 |
-| code 重用 | 将已完成交换的授权码再次提交给回调。 | AIP 拒绝重用，Dify 回调失败。 |
-| token 交换失败 | 使用测试配置制造 client 或回调白名单不匹配。 | AIP 拒绝交换，Dify 返回失败结果，恢复配置后可重新登录。 |
-| userInfo 不匹配 | 在测试环境验证缺少 `userId` 或 `clientId` 不一致的响应。 | Dify 返回 HTTP 403 与 `AIP_USER_INVALID`，无成功回跳。 |
+## 部署记录
 
-## 完成验收时记录
+API 镜像基于 `langgenius/dify-api:1.20.0`，通过 `docker/aip-sso/Dockerfile` 和 `patch_runtime.py` 构建。部署后的 `docker-api-1` 健康检查返回 200，真实 discovery、OAuth、userinfo、Passport 和消息请求均已通过该容器执行。
 
-保存实际部署提交、测试用户与 Agent 对应关系、逐项通过情况、失败请求的脱敏错误及发消息结果。确认重复登录复用 EndUser，并记录撤权到存量会话失效的实际时点后，再给出完整闭环的验收结论。
+本机 iam-auth 位于 Docker 私网，Dify 的出站 discovery 经现有 `ssrf_proxy`。运行配置在既有 `SSRF_PROXY_ALLOW_PRIVATE_DOMAINS` 中保留原值并追加 `host.docker.internal`，随后仅重建 `ssrf_proxy`。生产部署必须使用实际可访问主机，并保持现有代理端口规则。
+
+Web 通过 `docker/aip-sso/web.Dockerfile` 从源码构建。该构建复用 Node 工作区依赖，仅复制 `web` 源码，`web.Dockerfile.dockerignore` 将上下文收窄到构建所需文件。原生 `web/Dockerfile` 保持不动。最终 `docker-web-1` 使用本地镜像 `aip/dify-web:sso-local` 运行，`/webapp-signin` 和 Agent 发布页均返回 200，Next 日志显示服务已就绪。
+
+最终镜像按仓库 lint 规则修正 public transport 和 query 定义后重新构建并部署。清除 Dify 本地凭证后再次从工作台点击 Agent，完整走 SSO，并发送“请只回复‘最终部署验证成功’。”。会话 `b16fb5ea-38aa-4435-8289-9128d0573c4e` 和消息 `5842cb42-dbd5-4885-a4d7-c6359e8ce1ae` 完整结束，最终回复为“最终部署验证成功”。
+
+## 手工回归
+
+1. 登录 iam-auth 工作台，从首页和 Agent 广场分别打开已授权 Agent。
+2. 确认经过 AIP 登录和 Dify 回调后进入对应 `/agent/{site_code}`。
+3. 发送问题并确认流式回复完成。
+4. 重新登录同一用户，确认 EndUser 不变。
+5. 使用第二个合法用户，确认 EndUser、会话和消息均隔离。
+6. 清理该应用浏览器凭证，直接打开发布页，确认进入 AIP 登录。
+7. 每次状态负向测试后恢复原值，并确认正常准入。
+
+临时联调脚本和 Token 仅保存在本机私有临时目录，未写入仓库或文档。

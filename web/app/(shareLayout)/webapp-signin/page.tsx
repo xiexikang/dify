@@ -9,8 +9,9 @@ import { useWebAppStore } from '@/context/web-app-context'
 import { systemFeaturesQueryOptions } from '@/features/system-features/client'
 import { AccessMode } from '@/models/access-control'
 import { useRouter, useSearchParams } from '@/next/navigation'
+import { useAipSsoLogin } from '@/service/aip-sso/use-login'
 import { resolveWebAppAddress } from '@/service/webapp-address'
-import { setWebAppAccessToken, setWebAppPassport, webAppLogout } from '@/service/webapp-auth'
+import { webAppLogout } from '@/service/webapp-auth'
 import { getClientLoginFallback } from '@/utils/login-redirect'
 import { replaceLoginRedirect } from '@/utils/login-redirect.client'
 import { basePath } from '@/utils/var'
@@ -33,26 +34,7 @@ function WebSSOForm() {
   const currentOrigin = useSyncExternalStore(subscribeToOrigin, getClientOrigin, getServerOrigin)
   const loginRedirect = resolveWebAppLoginRedirect(redirectUrl, currentOrigin)
 
-  useEffect(() => {
-    const aipAccessToken = searchParams.get('aip_access_token')
-    const aipPassport = searchParams.get('aip_passport')
-    if (!aipAccessToken || !aipPassport || !loginRedirect) return
-    const destination = new URL(loginRedirect.target.href)
-    destination.searchParams.delete('aip_access_token')
-    destination.searchParams.delete('aip_passport')
-    setWebAppAccessToken(aipAccessToken)
-    setWebAppPassport(loginRedirect.address, aipPassport)
-    window.location.replace(destination.href)
-  }, [loginRedirect, searchParams])
-
-  useEffect(() => {
-    if (process.env.NEXT_PUBLIC_AIP_SSO_ENABLED !== 'true' || !loginRedirect) return
-    const params = new URLSearchParams({
-      app_code: loginRedirect.appCode,
-      redirect_url: loginRedirect.target.href,
-    })
-    window.location.replace(`/api/aip/sso/login?${params.toString()}`)
-  }, [loginRedirect])
+  const aipLoginState = useAipSsoLogin(loginRedirect)
 
   useEffect(() => {
     if (!resolveWebAppLoginRedirect(redirectUrl, window.location.origin))
@@ -72,12 +54,16 @@ function WebSSOForm() {
     router.replace(url)
   }, [getSigninUrl, router])
 
-  if (!loginRedirect) {
+  if (!loginRedirect || aipLoginState === 'pending') {
     return (
       <div className="flex h-full items-center justify-center">
         <LoadingPlaceholder />
       </div>
     )
+  }
+
+  if (aipLoginState === 'error') {
+    return <AppUnavailable className="size-auto" isUnknownReason={true} />
   }
 
   if (!systemFeatures.webapp_auth.enabled) {

@@ -1,0 +1,15 @@
+services:
+  api:
+    image: ${AIP_DIFY_API_IMAGE:-aip/dify-api:sso-local}
+    build:
+      context: ..
+      dockerfile: docker/aip-sso/Dockerfile
+      args:
+        API_BASE_IMAGE: ${AIP_DIFY_API_BASE_IMAGE:-langgenius/dify-api:1.20.0}
+    env_file:
+      - ./.env.aip-sso.local
+  web:
+    image: ${AIP_DIFY_WEB_IMAGE:-aip/dify-web:sso-local}
+    build:
+      context: ..
+      dockerfile: docker/aip-sso/web.Dockerfile
