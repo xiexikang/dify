@@ -1,5 +1,7 @@
 # AIP SSO 配置
 
+源码改动、接入点、独立目录建议和待验证问题见 [AIP SSO 的 Dify 改动记录](aip-sso-changes.md)。
+
 在 API 和 Web 构建环境分别设置以下变量。
 
 ```dotenv
