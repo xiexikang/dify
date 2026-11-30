@@ -2,6 +2,8 @@
 
 源码改动、接入点、独立目录建议和待验证问题见 [AIP SSO 的 Dify 改动记录](aip-sso-changes.md)。
 
+测试步骤与 2026-11-30 本地验证结果见 [AIP SSO 验收](aip-sso-validation.md)。当前完整闭环验收仍受部署、配置和源码问题阻塞。
+
 在 API 和 Web 构建环境分别设置以下变量。
 
 ```dotenv

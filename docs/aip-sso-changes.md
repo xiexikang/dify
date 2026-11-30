@@ -4,6 +4,8 @@
 
 记录日期为 2026-11-30，时区为 Asia/Shanghai。源码基准为 `b6bec6a0c0`。配置方式见 [AIP SSO 配置](aip-sso.md)。
 
+测试步骤和实际结果见 [AIP SSO 验收](aip-sso-validation.md)。2026-11-30 的定向测试共 22 项通过，Passport 请求校验与回跳契约存在问题，完整闭环仍待验证。
+
 ## 已有提交
 
 | 提交 | 内容 |
@@ -78,7 +80,8 @@ AIP 侧可以承接身份、Agent 映射和授权判断。Dify 侧仍承担发�
 
 | 项目 | 当前源码表现与验证状态 |
 | --- | --- |
-| 社区版 Passport 接受路径 | `_exchange_aip_token()` 签发 `token_source="webapp"`。`wraps.py` 中 `_validate_webapp_token()` 在 Enterprise WebApp Auth 未启用或应用为公开模式时拒绝该来源。`is_webapp_auth_enabled()` 仅在 Enterprise 版返回启用。源码存在冲突，真实请求表现待联调确认。 |
+| 社区版 Passport 接受路径 | `_exchange_aip_token()` 签发 `token_source="webapp"`。`wraps.py` 中 `_validate_webapp_token()` 在 Enterprise WebApp Auth 未启用或应用为公开模式时拒绝该来源。`is_webapp_auth_enabled()` 仅在 Enterprise 版返回启用。2026-11-30 执行原校验函数已复现 `Unauthorized`，部署后的真实请求待验证。 |
+| 回跳处理 | 后端 `_safe_redirect()` 接受本地相对路径，拒绝同源绝对地址。前端回跳解析允许同源绝对地址，保存回调凭证时又使用无 base 的 `new URL(loginRedirect.target.href)`。需对相对和同源绝对地址分别联调。 |
 | 多 Agent 映射 | 使用一个全局 AIP OAuth client，回调校验 `userId` 与 `clientId`。具体 Dify `app_code` 与 AIP `agentId` 的对应校验仍待实现。 |
 | 直接访问范围 | AIP 配置启用且完整时，`WebPassportService.issue()` 对全部 WebApp 要求 AIP 登录。当前判断缺少按应用区分是否受 AIP 纳管的条件。 |
 | 撤权生效时点 | 当前 Dify Passport 签发和请求路径依靠本地凭证，没有在每次请求或兑换 Passport 时回查 AIP。已签发凭证按 `exp` 过期。签发的新 Passport 沿用登录 Token 的有效期。 |
