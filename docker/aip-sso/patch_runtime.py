@@ -4,6 +4,7 @@ The image retains its existing application service assembly. Missing or changed
 anchors fail the build so an upgraded image cannot silently omit SSO checks.
 """
 
+import importlib.util
 import sys
 from pathlib import Path
 
@@ -15,6 +16,19 @@ def replace_once(source: str, before: str, after: str) -> str:
 
 
 def patch(root: Path) -> None:
+    execution_context_spec = importlib.util.find_spec("dify_agent.layers.execution_context.configs")
+    if execution_context_spec is None or execution_context_spec.origin is None:
+        raise RuntimeError("Could not locate the Agent execution-context config")
+    execution_context = Path(execution_context_spec.origin)
+    source = execution_context.read_text()
+    source = replace_once(
+        source,
+        '    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", arbitrary_types_allowed=True)',
+        '    aip_session_id: str | None = Field(default=None, repr=False)\n\n'
+        '    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", arbitrary_types_allowed=True)',
+    )
+    execution_context.write_text(source, newline="\n")
+
     composition = root / "extensions/ext_application_services.py"
     source = composition.read_text()
     source = replace_once(
