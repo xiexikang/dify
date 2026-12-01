@@ -1,4 +1,4 @@
-"""Apply only AIP composition hooks to the selected runtime image.
+"""Apply AIP runtime hooks to the selected API image.
 
 The image retains its existing application service assembly. Missing or changed
 anchors fail the build so an upgraded image cannot silently omit SSO checks.
@@ -28,6 +28,20 @@ def patch(root: Path) -> None:
         '    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", arbitrary_types_allowed=True)',
     )
     execution_context.write_text(source, newline="\n")
+
+    knowledge_config_spec = importlib.util.find_spec("dify_agent.layers.knowledge.configs")
+    if knowledge_config_spec is None or knowledge_config_spec.origin is None:
+        raise RuntimeError("Could not locate the Agent knowledge-layer config")
+    knowledge_config = Path(knowledge_config_spec.origin)
+    source = knowledge_config.read_text()
+    source = replace_once(
+        source,
+        '    execution_context: str = "execution_context"\n\n    sets: list[DifyKnowledgeSetConfig]',
+        '    execution_context: str = "execution_context"\n'
+        '    aip_session_id: str | None = Field(default=None, repr=False)\n\n'
+        '    sets: list[DifyKnowledgeSetConfig]',
+    )
+    knowledge_config.write_text(source, newline="\n")
 
     composition = root / "extensions/ext_application_services.py"
     source = composition.read_text()
