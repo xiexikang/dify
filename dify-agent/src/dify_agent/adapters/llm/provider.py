@@ -105,7 +105,7 @@ class DifyApiLLMClient:
 
         # Application tracing policy belongs to the collector, not the strict
         # metering-gateway caller DTO. Keep it out even when its value is None.
-        caller = context.model_dump(mode="json", exclude={"tracing"})
+        caller = context.model_dump(mode="json", exclude={"tracing", "aip_session_id"})
         caller.update(
             {
                 "invocation_id": invocation_id,

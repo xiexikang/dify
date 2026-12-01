@@ -80,6 +80,45 @@ def test_api_client_uses_stable_per_run_call_identity() -> None:
     assert "credentials" not in first_payload["target"]
 
 
+def test_api_client_keeps_aip_session_in_authorization_envelope() -> None:
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return build_stream_response(*single_text_chunk("done"))
+
+    async def scenario() -> None:
+        context = _execution_context().model_copy(update={"aip_session_id": "opaque-session"})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as http_client:
+            client = DifyApiLLMClient(
+                plugin_id="langgenius/openai",
+                inner_api_url="http://dify-api",
+                inner_api_key="inner-secret",
+                execution_context=context,
+                aip_session_id="opaque-session",
+                agent_run_id="00000000-0000-0000-0000-000000000001",
+                http_client=http_client,
+            )
+            _ = [
+                chunk
+                async for chunk in client.iter_llm_result_chunks(
+                    provider="openai",
+                    model="gpt-test",
+                    prompt_messages=[UserPromptMessage(content="hello")],
+                    model_parameters={},
+                    tools=None,
+                    stop=None,
+                    stream=True,
+                )
+            ]
+
+    asyncio.run(scenario())
+
+    payload = json.loads(requests[0].content)
+    assert "aip_session_id" not in payload["caller"]
+    assert payload["authorization"] == {"aip_session_id": "opaque-session"}
+
+
 def test_api_client_propagates_gateway_quota_error() -> None:
     async def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
