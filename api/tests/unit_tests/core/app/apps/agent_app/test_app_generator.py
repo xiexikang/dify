@@ -71,6 +71,7 @@ manager is replaced with a no-op so the thread body can run inline.
 
 
 MODULE = "core.app.apps.agent_app.app_generator"
+_copy_context = contextvars.copy_context
 
 
 class _TraceRecorder:
@@ -258,6 +259,8 @@ class TestAppGeneratorCases:
         def test_generate_orchestrates_and_starts_worker(
             self, generator: AgentAppGenerator, mocker: MockerFixture, monkeypatch: pytest.MonkeyPatch
         ) -> None:
+            from core.logging.context import get_aip_sso_session_id, set_aip_sso_session_id
+
             trace_scope = _trace_scope()
             scope_requests = _record_trace_scope_requests(monkeypatch, trace_scope)
             config = AppModelConfig(app_id="app1")
@@ -288,6 +291,7 @@ class TestAppGeneratorCases:
             mocker.patch(f"{MODULE}.MessageBasedAppQueueManager", return_value=mocker.MagicMock())
             thread_obj = mocker.MagicMock()
             thread_constructor = mocker.patch(f"{MODULE}.threading.Thread", return_value=thread_obj)
+            mocker.patch(f"{MODULE}.contextvars.copy_context", wraps=_copy_context)
             mocker.patch(f"{MODULE}.AgentAppGenerateResponseConverter.convert", return_value={"result": "ok"})
             file_mappings = [
                 {
@@ -298,14 +302,21 @@ class TestAppGeneratorCases:
                 }
             ]
 
-            result = generator.generate(
-                app_model=app_model,
-                user=user,
-                args={"query": "hello", "inputs": {"name": "world"}, "files": file_mappings},
-                invoke_from=InvokeFrom.WEB_APP,
-                session=session,
-                streaming=True,
-            )
+            set_aip_sso_session_id("passport-session-one")
+            try:
+                result = generator.generate(
+                    app_model=app_model,
+                    user=user,
+                    args={"query": "hello", "inputs": {"name": "world"}, "files": file_mappings},
+                    invoke_from=InvokeFrom.WEB_APP,
+                    session=session,
+                    streaming=True,
+                )
+                worker_context = thread_constructor.call_args.kwargs["kwargs"]["context"]
+                set_aip_sso_session_id("passport-session-two")
+                assert worker_context.run(get_aip_sso_session_id) == "passport-session-one"
+            finally:
+                set_aip_sso_session_id(None)
 
             assert result == {"result": "ok"}
             thread_obj.start.assert_called_once()

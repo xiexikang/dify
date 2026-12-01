@@ -64,7 +64,7 @@ class _DifyKnowledgeAuthorization(BaseModel):
 
 class _DifyKnowledgeRetrieveRequest(BaseModel):
     caller: _DifyKnowledgeCaller
-    authorization: _DifyKnowledgeAuthorization | None = None
+    authorization: _DifyKnowledgeAuthorization | None = Field(default=None, exclude_if=lambda value: value is None)
     dataset_ids: list[str]
     query: str
     retrieval: dict[str, JsonValue]

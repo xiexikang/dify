@@ -92,6 +92,57 @@ def test_knowledge_client_posts_inner_api_request_with_static_controls() -> None
     asyncio.run(scenario())
 
 
+def test_knowledge_client_keeps_concurrent_aip_run_identity_per_request() -> None:
+    requests: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        requests.append(payload)
+        return httpx.Response(200, json={"results": [], "usage": {}})
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+            client = DifyKnowledgeBaseClient(
+                base_url="http://dify-api",
+                api_key="inner-secret",
+                http_client=http_client,
+            )
+            await asyncio.gather(
+                *(
+                    client.retrieve(
+                        tenant_id="tenant-1",
+                        user_id="user-1",
+                        app_id="app-1",
+                        user_from="account",
+                        invoke_from="agent_app",
+                        dataset_ids=["dataset-1"],
+                        query=f"query-{index}",
+                        retrieval=_retrieval_config(),
+                        metadata_filtering=_metadata_filtering(),
+                        aip_session_id=f"passport-session-{index}",
+                        run_id=f"run-{index}",
+                        conversation_id=f"conversation-{index}",
+                        trace_id=f"trace-{index}",
+                    )
+                    for index in (1, 2)
+                )
+            )
+
+    import asyncio
+
+    asyncio.run(scenario())
+
+    authorizations = {payload["query"]: payload["authorization"] for payload in requests}
+    assert set(authorizations) == {"query-1", "query-2"}
+    for index in (1, 2):
+        authorization = authorizations[f"query-{index}"]
+        assert authorization["aip_session_id"] == f"passport-session-{index}"
+        assert authorization["run_id"] == f"run-{index}"
+        assert authorization["conversation_id"] == f"conversation-{index}"
+        assert authorization["trace_id"] == f"trace-{index}"
+    assert authorizations["query-1"]["invocation_id"] != authorizations["query-2"]["invocation_id"]
+
+
 def test_knowledge_client_marks_retryable_http_failures() -> None:
     async def scenario() -> None:
         async with httpx.AsyncClient(
