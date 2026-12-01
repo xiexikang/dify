@@ -212,6 +212,7 @@ class AipSsoInfrastructure:
                 "resourceIdentity": invocation.resource_identity,
                 "provider": invocation.provider,
                 "modelName": invocation.model_name,
+                "modelType": invocation.model_type,
                 "appId": invocation.app_id,
                 "appCode": app_code,
                 "tenantId": invocation.tenant_id,

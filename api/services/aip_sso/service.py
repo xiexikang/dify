@@ -35,6 +35,7 @@ class AipRuntimeResourceInvocation:
     conversation_id: str | None
     run_id: str
     trace_id: str | None
+    model_type: str = "llm"
 
 
 @dataclass(frozen=True)

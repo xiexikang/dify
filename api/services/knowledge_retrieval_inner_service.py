@@ -76,7 +76,9 @@ class InnerKnowledgeRetrievalService:
                 At least one requested dataset is outside the caller tenant.
         """
         self._validate_caller_app(tenant_id=request.caller.tenant_id, app_id=request.caller.app_id, session=session)
-        self._validate_datasets(tenant_id=request.caller.tenant_id, dataset_ids=request.dataset_ids, session=session)
+        datasets = self._validate_datasets(
+            tenant_id=request.caller.tenant_id, dataset_ids=request.dataset_ids, session=session
+        )
 
         rag_request = self._to_rag_request(request)
         authorization = request.authorization
@@ -105,6 +107,29 @@ class InnerKnowledgeRetrievalService:
                         conversation_id=authorization.conversation_id,
                         run_id=authorization.run_id,
                         trace_id=authorization.trace_id,
+                    )
+                )
+                if not decision.allowed:
+                    raise InnerKnowledgeRetrieveAipDeniedError()
+                decisions.append(decision.decision_id)
+            model_calls = self._resolved_model_calls(request, datasets)
+            for model_type, provider, model_name in model_calls:
+                decision = aip_sso.authorize_resource_invocation(
+                    AipRuntimeResourceInvocation(
+                        session_id=authorization.aip_session_id,
+                        resource_type="model",
+                        action="invoke",
+                        resource_identity=f"{provider}/{model_name}",
+                        provider=provider,
+                        model_name=model_name,
+                        app_id=request.caller.app_id,
+                        tenant_id=request.caller.tenant_id,
+                        end_user_id=request.caller.user_id,
+                        invocation_id=authorization.invocation_id,
+                        conversation_id=authorization.conversation_id,
+                        run_id=authorization.run_id,
+                        trace_id=authorization.trace_id,
+                        model_type=model_type,
                     )
                 )
                 if not decision.allowed:
@@ -145,7 +170,7 @@ class InnerKnowledgeRetrievalService:
                 f"App '{app_id}' does not belong to tenant '{tenant_id}'"
             )
 
-    def _validate_datasets(self, *, tenant_id: str, dataset_ids: list[str], session: Session) -> None:
+    def _validate_datasets(self, *, tenant_id: str, dataset_ids: list[str], session: Session) -> list[Dataset]:
         datasets = session.scalars(select(Dataset).where(Dataset.id.in_(dataset_ids))).all()
 
         found_ids = {dataset.id for dataset in datasets}
@@ -158,6 +183,35 @@ class InnerKnowledgeRetrievalService:
             raise InnerKnowledgeRetrieveDatasetTenantMismatchError(
                 f"Datasets do not belong to tenant '{tenant_id}': {', '.join(mismatched_ids)}"
             )
+        return datasets
+
+    @staticmethod
+    def _resolved_model_calls(
+        request: InnerKnowledgeRetrieveRequest, datasets: list[Dataset]
+    ) -> list[tuple[str, str, str]]:
+        calls: set[tuple[str, str, str]] = set()
+        if request.retrieval.mode == "single" and request.retrieval.model is not None:
+            calls.add(("llm", request.retrieval.model.provider, request.retrieval.model.name))
+        if request.metadata_filtering.mode == "automatic" and request.metadata_filtering.metadata_model_config:
+            model = request.metadata_filtering.metadata_model_config
+            calls.add(("llm", model.provider, model.name))
+        if request.retrieval.mode == "multiple":
+            for dataset in datasets:
+                if (
+                    dataset.provider == "vendor"
+                    and dataset.indexing_technique == "high_quality"
+                    and dataset.embedding_model_provider
+                    and dataset.embedding_model
+                ):
+                    calls.add(("text-embedding", dataset.embedding_model_provider, dataset.embedding_model))
+            model = request.retrieval.reranking_model
+            if (
+                request.retrieval.reranking_enable
+                and request.retrieval.reranking_mode == "reranking_model"
+                and model is not None
+            ):
+                calls.add(("rerank", model.provider, model.model))
+        return sorted(calls)
 
     def _to_rag_request(self, request: InnerKnowledgeRetrieveRequest) -> KnowledgeRetrievalRequest:
         metadata_model_config = request.metadata_filtering.metadata_model_config

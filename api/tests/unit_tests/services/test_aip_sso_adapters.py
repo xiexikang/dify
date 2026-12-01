@@ -48,6 +48,7 @@ def test_runtime_resource_access_maps_invocation_to_aip_contract(mocker):
         conversation_id="conversation-1",
         run_id="run-1",
         trace_id="trace-1",
+        model_type="text-embedding",
     )
 
     decision = infrastructure.runtime_resource_access("oauth-token", invocation, app_code="agent-app")
@@ -66,6 +67,7 @@ def test_runtime_resource_access_maps_invocation_to_aip_contract(mocker):
         "resourceIdentity": "provider/model-runtime/gpt-test",
         "provider": "provider/model-runtime",
         "modelName": "gpt-test",
+        "modelType": "text-embedding",
         "appId": "app-1",
         "appCode": "agent-app",
         "tenantId": "tenant-1",

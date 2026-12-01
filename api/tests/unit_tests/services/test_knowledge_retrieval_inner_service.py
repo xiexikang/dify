@@ -40,7 +40,15 @@ def _app(*, tenant_id: str = TENANT_ID) -> App:
     )
 
 
-def _dataset(*, dataset_id: str, tenant_id: str = TENANT_ID, enable_api: bool = True) -> Dataset:
+def _dataset(
+    *,
+    dataset_id: str,
+    tenant_id: str = TENANT_ID,
+    enable_api: bool = True,
+    indexing_technique: str | None = None,
+    embedding_model: str | None = None,
+    embedding_model_provider: str | None = None,
+) -> Dataset:
     return make_dataset(
         dataset_id=dataset_id,
         tenant_id=tenant_id,
@@ -48,6 +56,9 @@ def _dataset(*, dataset_id: str, tenant_id: str = TENANT_ID, enable_api: bool = 
         description="",
         created_by=USER_ID,
         enable_api=enable_api,
+        indexing_technique=indexing_technique,
+        embedding_model=embedding_model,
+        embedding_model_provider=embedding_model_provider,
     )
 
 
@@ -132,12 +143,29 @@ class TestInnerKnowledgeRetrievalService:
     def test_aip_authorizes_each_dataset_before_query(
         self, rag, sqlite_session, second_decision, expected_error, outcome
     ) -> None:
-        _persist_state(sqlite_session, _app(), _dataset(dataset_id=DATASET_1_ID), _dataset(dataset_id=DATASET_2_ID))
+        _persist_state(
+            sqlite_session,
+            _app(),
+            _dataset(
+                dataset_id=DATASET_1_ID,
+                indexing_technique="high_quality",
+                embedding_model="text-embedding-3-small",
+                embedding_model_provider="openai",
+            ),
+            _dataset(
+                dataset_id=DATASET_2_ID,
+                indexing_technique="high_quality",
+                embedding_model="text-embedding-3-small",
+                embedding_model_provider="openai",
+            ),
+        )
         request = _build_request(authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"})
         aip = create_autospec(AipSsoService, instance=True)
         aip.authorize_resource_invocation.side_effect = [
             AipRuntimeResourceDecision("decision-1", True, None),
             second_decision,
+            AipRuntimeResourceDecision("decision-3", True, None),
+            AipRuntimeResourceDecision("decision-4", True, None),
         ]
         rag.return_value.knowledge_retrieval.return_value = []
         rag.return_value.llm_usage = InnerKnowledgeRetrieveUsage(
@@ -163,10 +191,22 @@ class TestInnerKnowledgeRetrievalService:
                 service.retrieve(request, sqlite_session)
             rag.assert_not_called()
         calls = [call.args[0] for call in aip.authorize_resource_invocation.call_args_list]
-        assert [(call.resource_type, call.action, call.resource_identity) for call in calls] == [
+        expected_calls = [
             ("knowledge", "read", DATASET_1_ID),
             ("knowledge", "read", DATASET_2_ID),
         ]
+        if expected_error is None:
+            expected_calls.extend(
+                [
+                    ("model", "invoke", "cohere/rerank-english-v3.0"),
+                    ("model", "invoke", "openai/text-embedding-3-small"),
+                ]
+            )
+            assert calls[2].model_type == "rerank"
+            assert calls[3].model_type == "text-embedding"
+            aip.complete_resource_invocation.assert_any_call("decision-3", "call", outcome)
+            aip.complete_resource_invocation.assert_any_call("decision-4", "call", outcome)
+        assert [(call.resource_type, call.action, call.resource_identity) for call in calls] == expected_calls
         assert {call.run_id for call in calls} == {"run"}
         aip.complete_resource_invocation.assert_any_call("decision-1", "call", outcome)
 
