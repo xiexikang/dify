@@ -166,6 +166,7 @@ class TestInnerKnowledgeRetrievalService:
             second_decision,
             AipRuntimeResourceDecision("decision-3", True, None),
             AipRuntimeResourceDecision("decision-4", True, None),
+            AipRuntimeResourceDecision("decision-5", True, None),
         ]
         rag.return_value.knowledge_retrieval.return_value = []
         rag.return_value.llm_usage = InnerKnowledgeRetrieveUsage(
@@ -198,14 +199,17 @@ class TestInnerKnowledgeRetrievalService:
         if expected_error is None:
             expected_calls.extend(
                 [
-                    ("model", "invoke", "cohere/rerank-english-v3.0"),
                     ("model", "invoke", "openai/text-embedding-3-small"),
+                    ("model", "invoke", "openai/text-embedding-3-small"),
+                    ("model", "invoke", "cohere/rerank-english-v3.0"),
                 ]
             )
-            assert calls[2].model_type == "rerank"
+            assert calls[2].model_type == "text-embedding"
             assert calls[3].model_type == "text-embedding"
+            assert calls[4].model_type == "rerank"
             aip.complete_resource_invocation.assert_any_call("decision-3", "call", outcome)
             aip.complete_resource_invocation.assert_any_call("decision-4", "call", outcome)
+            aip.complete_resource_invocation.assert_any_call("decision-5", "call", outcome)
         assert [(call.resource_type, call.action, call.resource_identity) for call in calls] == expected_calls
         assert {call.run_id for call in calls} == {"run"}
         aip.complete_resource_invocation.assert_any_call("decision-1", "call", outcome)

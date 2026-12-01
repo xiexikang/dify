@@ -189,12 +189,12 @@ class InnerKnowledgeRetrievalService:
     def _resolved_model_calls(
         request: InnerKnowledgeRetrieveRequest, datasets: list[Dataset]
     ) -> list[tuple[str, str, str]]:
-        calls: set[tuple[str, str, str]] = set()
+        calls: list[tuple[str, str, str]] = []
         if request.retrieval.mode == "single" and request.retrieval.model is not None:
-            calls.add(("llm", request.retrieval.model.provider, request.retrieval.model.name))
+            calls.append(("llm", request.retrieval.model.provider, request.retrieval.model.name))
         if request.metadata_filtering.mode == "automatic" and request.metadata_filtering.metadata_model_config:
             model = request.metadata_filtering.metadata_model_config
-            calls.add(("llm", model.provider, model.name))
+            calls.append(("llm", model.provider, model.name))
         if request.retrieval.mode == "multiple":
             for dataset in datasets:
                 if (
@@ -203,15 +203,15 @@ class InnerKnowledgeRetrievalService:
                     and dataset.embedding_model_provider
                     and dataset.embedding_model
                 ):
-                    calls.add(("text-embedding", dataset.embedding_model_provider, dataset.embedding_model))
+                    calls.append(("text-embedding", dataset.embedding_model_provider, dataset.embedding_model))
             model = request.retrieval.reranking_model
             if (
                 request.retrieval.reranking_enable
                 and request.retrieval.reranking_mode == "reranking_model"
                 and model is not None
             ):
-                calls.add(("rerank", model.provider, model.model))
-        return sorted(calls)
+                calls.append(("rerank", model.provider, model.model))
+        return calls
 
     def _to_rag_request(self, request: InnerKnowledgeRetrieveRequest) -> KnowledgeRetrievalRequest:
         metadata_model_config = request.metadata_filtering.metadata_model_config
