@@ -320,6 +320,38 @@ def test_aip_denial_blocks_managed_tool_dispatch(sqlite_session: Session) -> Non
     get_runtime.assert_not_called()
 
 
+@pytest.mark.parametrize("provider_type", ["api", "mcp"])
+def test_aip_tool_failure_completes_audit_after_dispatch(sqlite_session: Session, provider_type: str) -> None:
+    _persist_app(sqlite_session)
+    payload = _request().model_dump(mode="python")
+    payload["caller"]["user_from"] = "end-user"
+    payload["tool"]["provider_type"] = provider_type
+    payload["tool"]["provider_id"] = "managed-provider"
+    payload["tool"]["tool_name"] = "lookup"
+    payload["tool"]["authorization"] = {
+        "aip_session_id": "passport-session",
+        "invocation_id": "invocation-2",
+        "run_id": "run-2",
+    }
+    request = AgentToolInvokeRequest.model_validate(payload)
+    aip_sso = MagicMock(spec=AipSsoService)
+    aip_sso.authorize_resource_invocation.return_value = AipRuntimeResourceDecision("decision-2", True, None)
+    fake_tool = _FakeTool()
+
+    with (
+        patch("services.agent_tool_inner_service.ToolManager.get_agent_tool_runtime", return_value=fake_tool),
+        patch(
+            "services.agent_tool_inner_service.ToolEngine.generic_invoke",
+            side_effect=ToolInvokeError("managed tool failed"),
+        ),
+    ):
+        with pytest.raises(AgentToolInnerServiceError) as exc_info:
+            AgentToolInnerService(aip_sso=aip_sso).invoke(request, session=sqlite_session)
+
+    assert exc_info.value.error_code == "agent_tool_invoke_failed"
+    aip_sso.complete_resource_invocation.assert_called_once_with("decision-2", "invocation-2", "upstream_error")
+
+
 @pytest.mark.parametrize(
     ("workflow_id", "expected_tool_invoke_from"),
     [
