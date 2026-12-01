@@ -1,6 +1,7 @@
 """Database, Redis, JWT and SSRF-aware AIP adapters."""
 
 import json
+import logging
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -27,6 +28,8 @@ from services.aip_sso.service import (
 from services.app_scoped_end_user_service import AppScopedEndUserService
 from services.entities.passport_entities import WebAppRecord
 from services.web_passport_service import WebPassportAuthenticationRequiredError, WebPassportNotFoundError
+
+logger = logging.getLogger(__name__)
 
 
 class ClientResponse(BaseModel):
@@ -263,6 +266,16 @@ class AipSsoInfrastructure:
             response.raise_for_status()
             envelope = response.json()
             if not isinstance(envelope, dict) or envelope.get("code") != 0:
+                code = envelope.get("code") if isinstance(envelope, dict) else None
+                message = envelope.get("msg") if isinstance(envelope, dict) else None
+                if not isinstance(message, str):
+                    message = ""
+                logger.warning(
+                    "AIP request returned a business error path=%s code=%s message=%s",
+                    path,
+                    code,
+                    message.replace("\r", " ").replace("\n", " ")[:256],
+                )
                 raise WebPassportAuthenticationRequiredError("AIP denied access to this Agent")
             return response_type.model_validate(envelope["data"])
         except (httpx.HTTPError, ValueError, KeyError, ToolSSRFError) as exc:

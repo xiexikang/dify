@@ -1,7 +1,10 @@
 """Validate AIP SSO responses against their transport schemas."""
 
+import pytest
+
 from services.aip_sso.adapters import AipSsoInfrastructure, ClientResponse
 from services.aip_sso.service import AipRuntimeResourceInvocation
+from services.web_passport_service import WebPassportAuthenticationRequiredError
 
 
 def test_unmanaged_client_accepts_explicit_null_binding_fields():
@@ -77,3 +80,19 @@ def test_runtime_resource_access_maps_invocation_to_aip_contract(mocker):
         "invocationId": "invocation-1",
         "traceId": "trace-1",
     }
+
+
+def test_aip_business_error_logs_only_response_code_and_message(mocker, caplog):
+    infrastructure = object.__new__(AipSsoInfrastructure)
+    infrastructure._base_url = "https://iam.example"
+    response = mocker.Mock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {"code": 401, "msg": "账号未登录"}
+    mocker.patch("services.aip_sso.adapters.ssrf_proxy.make_request", return_value=response)
+
+    with pytest.raises(WebPassportAuthenticationRequiredError):
+        infrastructure._request("POST", "/runtime-resource-access", response_type=ClientResponse)
+
+    assert "path=/runtime-resource-access code=401 message=账号未登录" in caplog.text
+    assert "Authorization" not in caplog.text
+    assert "service-secret" not in caplog.text
