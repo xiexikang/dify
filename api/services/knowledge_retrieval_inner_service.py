@@ -195,6 +195,26 @@ class InnerKnowledgeRetrievalService:
         if request.metadata_filtering.mode == "automatic" and request.metadata_filtering.metadata_model_config:
             model = request.metadata_filtering.metadata_model_config
             calls.append(("llm", model.provider, model.name))
+        if request.retrieval.mode == "single":
+            for dataset in datasets:
+                if dataset.provider == "external" or dataset.indexing_technique == "economy":
+                    continue
+                retrieval_model = dataset.retrieval_model or {}
+                reranking_model = retrieval_model.get("reranking_model") or {}
+                if (
+                    retrieval_model.get("reranking_enable")
+                    and (retrieval_model.get("reranking_mode") or "reranking_model") == "reranking_model"
+                    and retrieval_model.get("search_method") in {"semantic_search", "full_text_search", "hybrid_search"}
+                    and reranking_model.get("reranking_provider_name")
+                    and reranking_model.get("reranking_model_name")
+                ):
+                    calls.append(
+                        (
+                            "rerank",
+                            reranking_model["reranking_provider_name"],
+                            reranking_model["reranking_model_name"],
+                        )
+                    )
         if request.retrieval.mode == "multiple":
             for dataset in datasets:
                 if (

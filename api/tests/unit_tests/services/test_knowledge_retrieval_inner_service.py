@@ -215,6 +215,49 @@ class TestInnerKnowledgeRetrievalService:
         aip.complete_resource_invocation.assert_any_call("decision-1", "call", outcome)
 
     @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
+    @pytest.mark.parametrize("search_method", ["semantic_search", "full_text_search", "hybrid_search"])
+    @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")
+    def test_single_retrieval_authorizes_dataset_reranker_before_query(
+        self, rag, sqlite_session, search_method: str
+    ) -> None:
+        dataset = _dataset(dataset_id=DATASET_1_ID, indexing_technique="high_quality")
+        dataset.retrieval_model = {
+            "search_method": search_method,
+            "reranking_enable": True,
+            "reranking_model": {
+                "reranking_provider_name": "cohere",
+                "reranking_model_name": "rerank-english-v3.0",
+            },
+        }
+        _persist_state(sqlite_session, _app(), dataset)
+        request = _build_request(
+            dataset_ids=[DATASET_1_ID],
+            retrieval={
+                "mode": "single",
+                "model": {"provider": "openai", "name": "gpt-4o-mini", "mode": "chat"},
+            },
+            authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"},
+        )
+        aip = create_autospec(AipSsoService, instance=True)
+        aip.authorize_resource_invocation.side_effect = [
+            AipRuntimeResourceDecision("decision-1", True, None),
+            AipRuntimeResourceDecision("decision-2", True, None),
+            AipRuntimeResourceDecision("decision-3", False, "denied"),
+        ]
+
+        with pytest.raises(InnerKnowledgeRetrieveAipDeniedError):
+            InnerKnowledgeRetrievalService(aip).retrieve(request, sqlite_session)
+
+        calls = [call.args[0] for call in aip.authorize_resource_invocation.call_args_list]
+        assert [(call.resource_type, call.action, call.resource_identity) for call in calls] == [
+            ("knowledge", "read", DATASET_1_ID),
+            ("model", "invoke", "openai/gpt-4o-mini"),
+            ("model", "invoke", "cohere/rerank-english-v3.0"),
+        ]
+        assert calls[-1].model_type == "rerank"
+        rag.assert_not_called()
+
+    @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
     @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")
     def test_retrieve_maps_multiple_request_and_skips_enable_api_check(
         self,
