@@ -56,7 +56,7 @@ COPY --from=packages --chown=dify:dify ${VIRTUAL_ENV} ${VIRTUAL_ENV}
 ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 
 # storage is bind-mounted at runtime; pre-create it so the dify user can write.
-RUN mkdir -p /app/api/storage && chown -R dify:dify /app/api
+RUN mkdir -p /app/api/storage && chown dify:dify /app/api /app/api/storage
 
 ARG COMMIT_SHA
 ENV COMMIT_SHA=${COMMIT_SHA}
