@@ -309,6 +309,15 @@ def _snapshot_for_layer_names(layer_names: list[str]) -> SessionSnapshot:
 
 
 class TestAgentAppRuntimeRequestBuilder:
+    def test_aip_managed_run_rejects_plugin_tool_layer(self):
+        builder = AgentAppRuntimeRequestBuilder(dify_tools_builder=_PluginLayerBuilder())  # type: ignore[arg-type]
+        context = replace(_ctx(_soul_with_model()), aip_session_id="aip-session-1")
+
+        with pytest.raises(AgentAppRuntimeRequestBuildError) as exc:
+            builder.build(context)
+
+        assert exc.value.error_code == "aip_plugin_tools_unsupported"
+
     def test_build_maps_soul_to_run_request(self, model_context_window_calls: list[tuple[object, str, str]]):
         builder = AgentAppRuntimeRequestBuilder(
             dify_tools_builder=_NoToolsBuilder(),  # type: ignore[arg-type]
