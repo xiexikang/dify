@@ -143,6 +143,11 @@ class AgentAppRuntimeRequestBuilder:
             )
         except WorkflowAgentDifyToolsBuildError as error:
             raise AgentAppRuntimeRequestBuildError(error.error_code, str(error)) from error
+        if context.aip_session_id is not None and tool_layers.plugin_tools is not None:
+            raise AgentAppRuntimeRequestBuildError(
+                "aip_plugin_tools_unsupported",
+                "AIP-managed Agent App runs do not support plugin tools.",
+            )
         if tool_layers.plugin_tools is not None or tool_layers.core_tools is not None or agent_soul.tools.cli_tools:
             metadata["agent_tools"] = {
                 "dify_tool_count": len(tool_layers.exposed_tool_names()),
