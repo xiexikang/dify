@@ -49,6 +49,7 @@ from core.app.entities.queue_entities import (
     QueueMessageEndEvent,
     QueueRetrieverResourcesEvent,
 )
+from core.logging.context import get_aip_sso_session_id
 from extensions.ext_database import db
 from extensions.tracing import application_tracing_hooks
 from graphon.file import File
@@ -839,6 +840,7 @@ class AgentAppRunner:
                 idempotency_key=idempotency_key,
                 binding_id=binding_id,
                 backend_binding_ref=backend_binding_ref,
+                aip_session_id=get_aip_sso_session_id(),
                 session_snapshot=session_snapshot,
             )
         )

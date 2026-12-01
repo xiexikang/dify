@@ -83,6 +83,7 @@ class DifyExecutionContextLayerConfig(BaseModel):
     invoke_from: DifyExecutionContextInvokeFrom
     trace_id: str | None = None
     tracing: ApplicationTracingContext | None = None
+    aip_session_id: str | None = Field(default=None, repr=False)
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 

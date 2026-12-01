@@ -4,7 +4,7 @@ import json
 import sqlite3
 from collections.abc import Generator
 from dataclasses import dataclass, field
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from sqlalchemy import Connection, Engine, create_engine, event
@@ -25,6 +25,7 @@ from graphon.file import File, FileTransferMethod, FileType
 from models import ToolFile
 from models.model import App, AppMode
 from services.agent_tool_inner_service import AgentToolInnerService
+from services.aip_sso.service import AipRuntimeResourceDecision, AipSsoService
 from services.entities.agent_tool_inner import AgentToolInvokeRequest
 from services.errors.agent_tool_inner import AgentToolInnerServiceError
 
@@ -283,6 +284,40 @@ def test_file_message_without_file_metadata_preserves_default_formatter_output(s
     )
     observation = _invoke_observation(sqlite_session, [message])
     assert "read_media" not in observation
+
+
+def test_aip_denial_blocks_managed_tool_dispatch(sqlite_session: Session) -> None:
+    _persist_app(sqlite_session)
+    payload = _request().model_dump(mode="python")
+    payload["caller"]["user_from"] = "end-user"
+    payload["tool"]["provider_type"] = "api"
+    payload["tool"]["provider_id"] = "provider-1"
+    payload["tool"]["tool_name"] = "lookup"
+    payload["tool"]["authorization"] = {
+        "aip_session_id": "passport-session",
+        "invocation_id": "invocation-1",
+        "run_id": "run-1",
+        "conversation_id": "conversation-1",
+        "trace_id": "trace-1",
+    }
+    request = AgentToolInvokeRequest.model_validate(payload)
+    aip_sso = MagicMock(spec=AipSsoService)
+    aip_sso.authorize_resource_invocation.return_value = AipRuntimeResourceDecision(
+        "decision-1", False, "RESOURCE_ACCESS_DENIED"
+    )
+
+    with patch("services.agent_tool_inner_service.ToolManager.get_agent_tool_runtime") as get_runtime:
+        with pytest.raises(AgentToolInnerServiceError, match="AIP denied this tool invocation"):
+            AgentToolInnerService(aip_sso=aip_sso).invoke(request, session=sqlite_session)
+
+    invocation = aip_sso.authorize_resource_invocation.call_args.args[0]
+    assert (invocation.resource_type, invocation.action, invocation.resource_identity) == (
+        "api",
+        "invoke",
+        "provider-1\nlookup",
+    )
+    aip_sso.complete_resource_invocation.assert_not_called()
+    get_runtime.assert_not_called()
 
 
 @pytest.mark.parametrize(

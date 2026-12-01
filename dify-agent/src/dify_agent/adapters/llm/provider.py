@@ -71,6 +71,7 @@ class DifyApiLLMClient:
     execution_context: DifyExecutionContextLayerConfig
     agent_run_id: str
     http_client: httpx.AsyncClient = field(repr=False)
+    aip_session_id: str | None = field(default=None, repr=False)
     _call_counter: count[int] = field(default_factory=lambda: count(1), init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -113,20 +114,21 @@ class DifyApiLLMClient:
             }
         )
         provider_id = provider if provider.count("/") == 2 else f"{self.plugin_id}/{provider}"
-        payload = to_plugin_daemon_jsonable(
-            {
-                "caller": caller,
-                "target": {
-                    "provider": provider_id,
-                    "model": model,
-                    "prompt_messages": prompt_messages,
-                    "model_parameters": model_parameters,
-                    "tools": tools,
-                    "stop": stop,
-                    "stream": stream,
-                },
-            }
-        )
+        request = {
+            "caller": caller,
+            "target": {
+                "provider": provider_id,
+                "model": model,
+                "prompt_messages": prompt_messages,
+                "model_parameters": model_parameters,
+                "tools": tools,
+                "stop": stop,
+                "stream": stream,
+            },
+        }
+        if self.aip_session_id is not None:
+            request["authorization"] = {"aip_session_id": self.aip_session_id}
+        payload = to_plugin_daemon_jsonable(request)
         url = f"{self.inner_api_url}/inner/api/agent/llm/invoke"
         headers = {
             "X-Inner-Api-Key": self.inner_api_key,
@@ -198,6 +200,7 @@ class DifyApiLLMProvider(Provider[DifyLLMClient]):
     execution_context: DifyExecutionContextLayerConfig
     agent_run_id: str
     http_client: httpx.AsyncClient = field(repr=False)
+    aip_session_id: str | None = field(default=None, repr=False)
     _client: DifyLLMClient = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -207,6 +210,7 @@ class DifyApiLLMProvider(Provider[DifyLLMClient]):
             inner_api_url=self.inner_api_url,
             inner_api_key=self.inner_api_key,
             execution_context=self.execution_context,
+            aip_session_id=self.aip_session_id,
             agent_run_id=self.agent_run_id,
             http_client=self.http_client,
         )

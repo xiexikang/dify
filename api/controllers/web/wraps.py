@@ -14,7 +14,7 @@ from controllers.web.error import (
     WebAppAuthRequiredError,
     WebAppNotFoundError,
 )
-from core.logging.context import set_identity_context
+from core.logging.context import set_aip_sso_session_id, set_identity_context
 from extensions.ext_application_services import application_services
 from libs.passport import PassportService
 from libs.token import extract_webapp_passport
@@ -86,6 +86,7 @@ def decode_jwt_token(app_code: str | None = None, user_id: str | None = None) ->
 
         try:
             if application_services().aip_sso.validate_passport(decoded, app_id, app_code):
+                set_aip_sso_session_id(decoded.get("session_id") if decoded.get("auth_type") == "aip" else None)
                 return app_model, end_user
         except WebPassportAuthenticationRequiredError as exc:
             raise WebAppAuthRequiredError(str(exc)) from exc

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import cast
@@ -30,9 +32,23 @@ from graphon.model_runtime.entities.message_entities import (
 )
 from graphon.model_runtime.entities.model_entities import ModelType
 from models.model import App
+from services.aip_sso.service import (
+    AipRuntimeAuthorizationUnavailableError,
+    AipRuntimeResourceDecision,
+    AipRuntimeResourceInvocation,
+    AipSsoService,
+)
 from services.entities.agent_llm_inner import AgentLLMInvokeRequest
+from services.web_passport_service import WebPassportAuthenticationRequiredError
 
 _PROMPT_CONTENT_ADAPTER = TypeAdapter(PromptMessageContentUnionTypes)
+logger = logging.getLogger(__name__)
+
+
+def _aip_sso_service() -> AipSsoService:
+    from extensions.ext_application_services import application_services
+
+    return application_services().aip_sso
 
 
 class AgentLLMInnerServiceError(RuntimeError):
@@ -51,6 +67,7 @@ class PreparedAgentLLMInvocation:
     # None supports callers invoking an already-resolved, ordinary request.
     # prepare() always supplies a list, preserving the original wire payload.
     prompt_messages: list[dict[str, JsonValue]] | None = None
+    aip_decision: AipRuntimeResourceDecision | None = None
 
     @property
     def created_by(self) -> CreditUsageCreatedBy:
@@ -99,11 +116,58 @@ class AgentLLMInnerService:
         if provider_model.status != ModelStatus.QUOTA_EXCEEDED:
             provider_model.raise_for_status()
 
+        prompt_messages = _resolve_agent_media_prompt_messages(request)
+        aip_decision = None
+        if request.authorization is not None:
+            if caller.agent_mode != "agent_app":
+                raise AgentLLMInnerServiceError(
+                    "invalid_aip_invocation",
+                    "AIP model authorization is only valid for Agent App runs.",
+                    status_code=403,
+                )
+            try:
+                aip_decision = _aip_sso_service().authorize_resource_invocation(
+                    AipRuntimeResourceInvocation(
+                        session_id=request.authorization.aip_session_id,
+                        resource_type="model",
+                        action="invoke",
+                        resource_identity=f"{provider_configuration.provider.provider}/{provider_model.model}",
+                        provider=provider_configuration.provider.provider,
+                        model_name=provider_model.model,
+                        app_id=caller.app_id,
+                        tenant_id=caller.tenant_id,
+                        end_user_id=caller.user_id,
+                        invocation_id=caller.invocation_id,
+                        conversation_id=caller.conversation_id,
+                        run_id=caller.agent_run_id,
+                        trace_id=caller.trace_id,
+                    )
+                )
+            except AipRuntimeAuthorizationUnavailableError as exc:
+                raise AgentLLMInnerServiceError(
+                    "aip_resource_access_unavailable",
+                    "AIP model authorization is unavailable.",
+                    status_code=503,
+                ) from exc
+            except WebPassportAuthenticationRequiredError as exc:
+                raise AgentLLMInnerServiceError(
+                    "aip_resource_access_unavailable",
+                    "AIP model authorization is unavailable.",
+                    status_code=403,
+                ) from exc
+            if not aip_decision.allowed:
+                raise AgentLLMInnerServiceError(
+                    "aip_resource_access_denied",
+                    "AIP denied access to the configured model.",
+                    status_code=403,
+                )
+
         return PreparedAgentLLMInvocation(
             request=request,
             model_instance=model_instance,
             app_type=get_credit_usage_app_type(app.mode),
-            prompt_messages=_resolve_agent_media_prompt_messages(request),
+            prompt_messages=prompt_messages,
+            aip_decision=aip_decision,
         )
 
     def invoke(self, prepared: PreparedAgentLLMInvocation) -> Generator[LLMResultChunk]:
@@ -117,30 +181,51 @@ class AgentLLMInnerService:
         target = request.target
         if prepared.prompt_messages is not None:
             target = target.model_copy(update={"prompt_messages": prepared.prompt_messages})
-        result = prepared.model_instance.invoke_llm(
-            prompt_messages=cast(list[PromptMessage], target.prompt_messages),
-            model_parameters=target.model_parameters,
-            tools=target.tools,
-            stop=target.stop,
-            # The gateway transport is always streamed, including Pydantic AI's
-            # non-streaming request path, so one response protocol is sufficient.
-            stream=True,
-            request_metadata={
-                "source": "agent_llm_gateway",
-                "invocation_id": caller.invocation_id,
-                "agent_run_id": caller.agent_run_id,
-                "agent_mode": caller.agent_mode,
-                "agent_config_version_kind": caller.agent_config_version_kind,
-                "call_index": caller.call_index,
-                "app_id": caller.app_id,
-                "workflow_run_id": caller.workflow_run_id,
-                "node_execution_id": caller.node_execution_id,
-                "trace_id": caller.trace_id,
-                "app_type": prepared.app_type,
-                "created_by": prepared.created_by,
-            },
-        )
-        yield from cast(Generator[LLMResultChunk], result)
+        outcome = "unknown"
+        try:
+            result = prepared.model_instance.invoke_llm(
+                prompt_messages=cast(list[PromptMessage], target.prompt_messages),
+                model_parameters=target.model_parameters,
+                tools=target.tools,
+                stop=target.stop,
+                # The gateway transport is always streamed, including Pydantic AI's
+                # non-streaming request path, so one response protocol is sufficient.
+                stream=True,
+                request_metadata={
+                    "source": "agent_llm_gateway",
+                    "invocation_id": caller.invocation_id,
+                    "agent_run_id": caller.agent_run_id,
+                    "agent_mode": caller.agent_mode,
+                    "agent_config_version_kind": caller.agent_config_version_kind,
+                    "call_index": caller.call_index,
+                    "app_id": caller.app_id,
+                    "workflow_run_id": caller.workflow_run_id,
+                    "node_execution_id": caller.node_execution_id,
+                    "trace_id": caller.trace_id,
+                    "app_type": prepared.app_type,
+                    "created_by": prepared.created_by,
+                },
+            )
+            yield from cast(Generator[LLMResultChunk], result)
+            outcome = "succeeded"
+        except (GeneratorExit, asyncio.CancelledError):
+            raise
+        except Exception:
+            outcome = "upstream_error"
+            raise
+        finally:
+            if prepared.aip_decision is not None:
+                try:
+                    _aip_sso_service().complete_resource_invocation(
+                        prepared.aip_decision.decision_id,
+                        caller.invocation_id,
+                        outcome,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to complete AIP model authorization audit for invocation %s",
+                        caller.invocation_id,
+                    )
 
     def _validate_app_tenant(self, *, app_id: str, tenant_id: str) -> App:
         with self._session_factory() as session:

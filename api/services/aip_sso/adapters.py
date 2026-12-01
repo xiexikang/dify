@@ -18,7 +18,12 @@ from libs.passport import PassportService
 from models.agent import Agent, AgentScope
 from models.enums import EndUserType
 from repositories.web_passport_repository import WebPassportRepository
-from services.aip_sso.service import AipClient
+from services.aip_sso.service import (
+    AipClient,
+    AipRuntimeAuthorizationUnavailableError,
+    AipRuntimeResourceDecision,
+    AipRuntimeResourceInvocation,
+)
 from services.app_scoped_end_user_service import AppScopedEndUserService
 from services.entities.passport_entities import WebAppRecord
 from services.web_passport_service import WebPassportAuthenticationRequiredError, WebPassportNotFoundError
@@ -45,6 +50,12 @@ class UserResponse(BaseModel):
     user_id: int | str = Field(alias="userId")
     agent_id: int = Field(alias="agentId")
     client_id: str = Field(alias="clientId")
+
+
+class RuntimeResourceAccessResponse(BaseModel):
+    allowed: bool
+    decision_id: str = Field(alias="decisionId", min_length=1)
+    reason: str | None = None
 
 
 class AipSsoInfrastructure:
@@ -187,7 +198,59 @@ class AipSsoInfrastructure:
         """Return current Unix seconds."""
         return int(time.time())
 
-    def _request[T: BaseModel](self, method: str, path: str, *, response_type: type[T], **kwargs: Any) -> T:
+    def runtime_resource_access(
+        self, token: str, invocation: AipRuntimeResourceInvocation, *, app_code: str
+    ) -> AipRuntimeResourceDecision:
+        data = self._request(
+            "POST",
+            "/runtime-resource-access",
+            response_type=RuntimeResourceAccessResponse,
+            headers={"Authorization": f"Bearer {token}", "X-AIP-Dify-Secret": self._secret},
+            json={
+                "resourceType": invocation.resource_type,
+                "action": invocation.action,
+                "resourceIdentity": invocation.resource_identity,
+                "provider": invocation.provider,
+                "modelName": invocation.model_name,
+                "appId": invocation.app_id,
+                "appCode": app_code,
+                "tenantId": invocation.tenant_id,
+                "endUserId": invocation.end_user_id,
+                "conversationId": invocation.conversation_id,
+                "runId": invocation.run_id,
+                "invocationId": invocation.invocation_id,
+                "traceId": invocation.trace_id,
+            },
+            runtime_unavailable_error=AipRuntimeAuthorizationUnavailableError,
+        )
+        return AipRuntimeResourceDecision(data.decision_id, data.allowed, data.reason)
+
+    def complete_runtime_resource_access(self, decision_id: str, invocation_id: str, outcome: str) -> None:
+        try:
+            response = ssrf_proxy.make_request(
+                "POST",
+                f"{self._base_url}/agent/oauth2/runtime-resource-access/completion",
+                max_retries=0,
+                timeout=10,
+                headers={"X-AIP-Dify-Secret": self._secret},
+                json={"decisionId": decision_id, "invocationId": invocation_id, "outcome": outcome},
+            )
+            response.raise_for_status()
+            envelope = response.json()
+            if not isinstance(envelope, dict) or envelope.get("code") != 0:
+                raise WebPassportAuthenticationRequiredError("AIP denied resource invocation completion")
+        except (httpx.HTTPError, ValueError, KeyError, ToolSSRFError) as exc:
+            raise WebPassportAuthenticationRequiredError("AIP resource invocation audit is unavailable") from exc
+
+    def _request[T: BaseModel](
+        self,
+        method: str,
+        path: str,
+        *,
+        response_type: type[T],
+        runtime_unavailable_error: type[RuntimeError] | None = None,
+        **kwargs: Any,
+    ) -> T:
         try:
             response = ssrf_proxy.make_request(
                 method,
@@ -202,4 +265,6 @@ class AipSsoInfrastructure:
                 raise WebPassportAuthenticationRequiredError("AIP denied access to this Agent")
             return response_type.model_validate(envelope["data"])
         except (httpx.HTTPError, ValueError, KeyError, ToolSSRFError) as exc:
+            if runtime_unavailable_error is not None:
+                raise runtime_unavailable_error("AIP runtime authorization is unavailable") from exc
             raise WebPassportAuthenticationRequiredError("AIP authentication service is unavailable") from exc

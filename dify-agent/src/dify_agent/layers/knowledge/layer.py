@@ -173,7 +173,7 @@ class _KnowledgeOperations:
         )
         set_by_name = {knowledge_set.name: knowledge_set for knowledge_set in generated_sets}
 
-        async def knowledge_base_search(_ctx: RunContext[Deps], set_name: str, query: str) -> str:
+        async def knowledge_base_search(ctx: RunContext[Deps], set_name: str, query: str) -> str:
             knowledge_set = set_by_name.get(set_name)
             if knowledge_set is None:
                 return f"unknown knowledge set: {set_name}"
@@ -186,6 +186,7 @@ class _KnowledgeOperations:
                 knowledge_set=knowledge_set,
                 query=normalized_query,
                 retryable_observation=True,
+                run_id=ctx.deps.run_id,
             )
 
         async def prepare_tool_definition(_ctx: RunContext[Deps], tool_def: ToolDefinition) -> ToolDefinition:
@@ -257,6 +258,10 @@ class _KnowledgeOperations:
                     query=query,
                     retrieval=knowledge_set.retrieval,
                     metadata_filtering=knowledge_set.metadata_filtering,
+                    aip_session_id=self.config.aip_session_id,
+                    run_id=self.deps.run_id,
+                    conversation_id=caller["conversation_id"] or None,
+                    trace_id=caller["trace_id"] or None,
                 )
             except DifyKnowledgeBaseClientError as exc:
                 if exc.retryable:
@@ -320,6 +325,7 @@ class _KnowledgeOperations:
         knowledge_set: DifyKnowledgeSetConfig,
         query: str,
         retryable_observation: bool,
+        run_id: str,
     ) -> str:
         try:
             response = await client.retrieve(
@@ -332,6 +338,10 @@ class _KnowledgeOperations:
                 query=query,
                 retrieval=knowledge_set.retrieval,
                 metadata_filtering=knowledge_set.metadata_filtering,
+                aip_session_id=self.config.aip_session_id,
+                run_id=run_id,
+                conversation_id=caller["conversation_id"] or None,
+                trace_id=caller["trace_id"] or None,
             )
         except DifyKnowledgeBaseClientError as exc:
             if exc.retryable and retryable_observation:
@@ -401,6 +411,8 @@ def _build_caller_context(execution_context: object) -> dict[str, str]:
     normalized_user_from = cast(str, user_from).strip()
     normalized_app_id = cast(str, app_id).strip()
     normalized_invoke_from = cast(str, invoke_from).strip()
+    conversation_id = getattr(execution_context, "conversation_id", None)
+    trace_id = getattr(execution_context, "trace_id", None)
 
     return {
         "tenant_id": normalized_tenant_id,
@@ -408,6 +420,8 @@ def _build_caller_context(execution_context: object) -> dict[str, str]:
         "user_from": normalized_user_from,
         "app_id": normalized_app_id,
         "invoke_from": normalized_invoke_from,
+        "conversation_id": conversation_id or "",
+        "trace_id": trace_id or "",
     }
 
 

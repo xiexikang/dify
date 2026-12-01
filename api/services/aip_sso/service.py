@@ -20,6 +20,34 @@ class AipClient:
     external_agent_id: str
 
 
+@dataclass(frozen=True)
+class AipRuntimeResourceInvocation:
+    session_id: str
+    resource_type: str
+    action: str
+    resource_identity: str
+    provider: str | None
+    model_name: str | None
+    app_id: str
+    tenant_id: str
+    end_user_id: str
+    invocation_id: str
+    conversation_id: str | None
+    run_id: str
+    trace_id: str | None
+
+
+@dataclass(frozen=True)
+class AipRuntimeResourceDecision:
+    decision_id: str
+    allowed: bool
+    reason: str | None
+
+
+class AipRuntimeAuthorizationUnavailableError(RuntimeError):
+    """Raised when the runtime authorization service cannot return a decision."""
+
+
 class AipSsoGateway(Protocol):
     """Infrastructure required by the AIP login lifecycle."""
 
@@ -33,6 +61,10 @@ class AipSsoGateway(Protocol):
     def verify(self, token: str) -> dict[str, Any]: ...
     def sign(self, claims: Mapping[str, Any]) -> str: ...
     def timestamp(self) -> int: ...
+    def runtime_resource_access(
+        self, token: str, invocation: AipRuntimeResourceInvocation, *, app_code: str
+    ) -> AipRuntimeResourceDecision: ...
+    def complete_runtime_resource_access(self, decision_id: str, invocation_id: str, outcome: str) -> None: ...
 
 
 class AipSsoService:
@@ -190,6 +222,27 @@ class AipSsoService:
             raise WebPassportAuthenticationRequiredError("AIP Passport application mismatch")
         self._require_binding(claims, app, client, "webapp")
         return True
+
+    def authorize_resource_invocation(self, invocation: AipRuntimeResourceInvocation) -> AipRuntimeResourceDecision:
+        """Authorize one resolved resource action using the server-held OAuth session."""
+        session = self._gateway.read("session", invocation.session_id)
+        if session is None or session.get("session_id") != invocation.session_id:
+            raise WebPassportAuthenticationRequiredError("AIP session expired")
+        app = self._gateway.app(session["app_code"])
+        if (
+            session.get("auth_type") != "aip"
+            or session.get("app_id") != invocation.app_id
+            or session.get("end_user_id") != invocation.end_user_id
+            or app.app_id != invocation.app_id
+            or app.tenant_id != invocation.tenant_id
+            or not session.get("upstream_token")
+        ):
+            raise WebPassportAuthenticationRequiredError("AIP session identity changed")
+        return self._gateway.runtime_resource_access(session["upstream_token"], invocation, app_code=app.app_code)
+
+    def complete_resource_invocation(self, decision_id: str, invocation_id: str, outcome: str) -> None:
+        """Record the terminal state of an already-authorized resource action."""
+        self._gateway.complete_runtime_resource_access(decision_id, invocation_id, outcome)
 
     def _issue(self, app: WebAppRecord, claims: Mapping[str, Any]) -> WebPassportResult:
         now = self._gateway.timestamp()

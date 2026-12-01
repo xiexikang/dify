@@ -39,6 +39,17 @@ class InnerKnowledgeRetrieveCaller(BaseModel):
     invoke_from: str = Field(min_length=1)
 
 
+class InnerKnowledgeRetrieveAuthorization(BaseModel):
+    """Passport reference and correlation IDs supplied by the Agent runtime."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    aip_session_id: str = Field(min_length=1, repr=False)
+    invocation_id: str = Field(min_length=1, max_length=100)
+    run_id: str = Field(min_length=1, max_length=255)
+    conversation_id: str | None = Field(default=None, max_length=255)
+    trace_id: str | None = Field(default=None, max_length=100)
+
+
 class InnerKnowledgeRetrieveModelConfig(BaseModel):
     """Model configuration used by single-retrieval or metadata filtering."""
 
@@ -136,6 +147,7 @@ class InnerKnowledgeRetrieveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     caller: InnerKnowledgeRetrieveCaller
+    authorization: InnerKnowledgeRetrieveAuthorization | None = Field(default=None, repr=False)
     dataset_ids: list[str]
     query: str | None = None
     retrieval: InnerKnowledgeRetrieveRetrievalConfig

@@ -39,6 +39,18 @@ class InnerKnowledgeRetrieveDatasetTenantMismatchError(InnerKnowledgeRetrievalSe
     default_description = "Dataset does not belong to caller tenant."
 
 
+class InnerKnowledgeRetrieveAipDeniedError(InnerKnowledgeRetrievalServiceError):
+    error_code = "aip_resource_access_denied"
+    status_code = 403
+    default_description = "AIP denied knowledge retrieval."
+
+
+class InnerKnowledgeRetrieveAipUnavailableError(InnerKnowledgeRetrievalServiceError):
+    error_code = "aip_authorization_unavailable"
+    status_code = 503
+    default_description = "AIP resource authorization is unavailable."
+
+
 class ExternalKnowledgeRetrievalError(ValueError):
     """Raised when an external dataset retrieval dependency fails.
 

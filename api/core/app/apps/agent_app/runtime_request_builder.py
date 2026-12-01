@@ -90,6 +90,7 @@ class AgentAppRuntimeBuildContext:
     idempotency_key: str
     binding_id: str
     backend_binding_ref: str
+    aip_session_id: str | None = field(default=None, repr=False)
     files: tuple[File, ...] = ()
     image_detail_config: ImagePromptMessageContent.DETAIL | None = None
     capture_available_tools: bool = False
@@ -197,6 +198,7 @@ class AgentAppRuntimeRequestBuilder:
                     context_window_tokens=model_profile.context_window_tokens,
                     supported_modalities=model_profile.supported_modalities,
                 ),
+                aip_session_id=context.aip_session_id,
                 execution_context=DifyExecutionContextLayerConfig(
                     tenant_id=context.dify_context.tenant_id,
                     user_id=context.dify_context.user_id,
@@ -211,6 +213,7 @@ class AgentAppRuntimeRequestBuilder:
                     agent_mode="agent_app",
                     trace_id=context.dify_context.trace_session_id,
                     tracing=tracing_hooks.prepare_agent_app(context) if tracing_hooks is not None else None,
+                    aip_session_id=context.aip_session_id,
                 ),
                 backend_binding_ref=context.backend_binding_ref,
                 # ENG-616: expand slash-menu mention tokens to canonical names so
@@ -222,7 +225,7 @@ class AgentAppRuntimeRequestBuilder:
                 user_files=user_files,
                 tools=tool_layers.plugin_tools,
                 core_tools=tool_layers.core_tools,
-                knowledge=build_knowledge_layer_config(agent_soul),
+                knowledge=build_knowledge_layer_config(agent_soul, aip_session_id=context.aip_session_id),
                 knowledge_fs=knowledge_fs_config,
                 config_layer_config=config_layer_config,
                 include_shell=dify_config.AGENT_SHELL_ENABLED,

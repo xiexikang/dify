@@ -118,6 +118,7 @@ class DifyPluginLLMLayerConfig(BaseModel):
     plugin_id: str
     model_provider: str
     model: str
+    aip_session_id: str | None = Field(default=None, repr=False)
     model_settings: ModelSettings | None = None
     context_window_tokens: int | None = Field(default=None, gt=0)
     supported_modalities: list[DifyModelModality] = Field(default_factory=list)

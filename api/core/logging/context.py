@@ -19,6 +19,7 @@ class IdentityContext(NamedTuple):
 
 _request_id: ContextVar[str] = ContextVar("log_request_id", default="")
 _trace_id: ContextVar[str] = ContextVar("log_trace_id", default="")
+_aip_sso_session_id: ContextVar[str] = ContextVar("aip_sso_session_id", default="")
 _EMPTY_IDENTITY_CONTEXT = IdentityContext(tenant_id="", user_id="", user_type="")
 _identity: ContextVar[IdentityContext] = ContextVar("log_identity", default=_EMPTY_IDENTITY_CONTEXT)
 
@@ -36,6 +37,16 @@ def get_trace_id() -> str:
 def get_identity_context() -> IdentityContext:
     """Get the immutable tenant, user, and user-type snapshot for logging."""
     return _identity.get()
+
+
+def get_aip_sso_session_id() -> str | None:
+    """Get the verified AIP session reference for this request, if present."""
+    return _aip_sso_session_id.get() or None
+
+
+def set_aip_sso_session_id(session_id: str | None) -> None:
+    """Store an AIP session reference only after Passport validation succeeds."""
+    _aip_sso_session_id.set(session_id or "")
 
 
 def set_identity_context(
@@ -57,6 +68,7 @@ def init_request_context() -> None:
     trace_id = uuid.uuid5(uuid.NAMESPACE_DNS, req_id).hex
     _request_id.set(req_id)
     _trace_id.set(trace_id)
+    _aip_sso_session_id.set("")
     _identity.set(_EMPTY_IDENTITY_CONTEXT)
 
 
@@ -64,4 +76,5 @@ def clear_request_context() -> None:
     """Clear request context at a request or task lifecycle boundary."""
     _request_id.set("")
     _trace_id.set("")
+    _aip_sso_session_id.set("")
     _identity.set(_EMPTY_IDENTITY_CONTEXT)

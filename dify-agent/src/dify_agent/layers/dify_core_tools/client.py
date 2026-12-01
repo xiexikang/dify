@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import ClassVar, cast
+from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
@@ -61,6 +62,16 @@ class _DifyCoreToolsCaller(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
 
 
+class _DifyCoreToolsAuthorization(BaseModel):
+    aip_session_id: str = Field(min_length=1, repr=False)
+    invocation_id: str = Field(min_length=1, max_length=100)
+    run_id: str = Field(min_length=1, max_length=255)
+    conversation_id: str | None = Field(default=None, max_length=255)
+    trace_id: str | None = Field(default=None, max_length=100)
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+
 class _DifyCoreToolsRequestTool(BaseModel):
     """Inner-API tool envelope.
 
@@ -75,6 +86,7 @@ class _DifyCoreToolsRequestTool(BaseModel):
     credential_id: str | None = None
     tool_parameters: dict[str, JsonValue] = Field(default_factory=dict)
     runtime_parameters: dict[str, JsonValue] = Field(default_factory=dict)
+    authorization: _DifyCoreToolsAuthorization | None = Field(default=None, repr=False)
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
 
@@ -124,6 +136,7 @@ class DifyCoreToolsClient:
         assert user_from is not None
         assert app_id is not None
 
+        invocation_id = str(uuid4())
         request_payload = _DifyCoreToolsInvokeRequest(
             caller=_DifyCoreToolsCaller(
                 tenant_id=execution_context.tenant_id,
@@ -147,6 +160,21 @@ class DifyCoreToolsClient:
                 credential_id=tool_config.credential_id,
                 tool_parameters=tool_parameters,
                 runtime_parameters=tool_config.runtime_parameters,
+                authorization=(
+                    _DifyCoreToolsAuthorization(
+                        aip_session_id=execution_context.aip_session_id,
+                        invocation_id=invocation_id,
+                        run_id=(
+                            str(execution_context.tracing.run_id)
+                            if execution_context.tracing is not None
+                            else invocation_id
+                        ),
+                        conversation_id=execution_context.conversation_id,
+                        trace_id=execution_context.trace_id,
+                    )
+                    if execution_context.aip_session_id is not None
+                    else None
+                ),
             ),
         )
 

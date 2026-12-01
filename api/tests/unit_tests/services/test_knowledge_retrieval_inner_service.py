@@ -1,6 +1,6 @@
 """Unit tests for the inner knowledge retrieval service."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 from sqlalchemy.orm import Session
@@ -8,8 +8,11 @@ from sqlalchemy.orm import Session
 from core.workflow.nodes.knowledge_retrieval.retrieval import Source, SourceMetadata
 from models.dataset import Dataset
 from models.model import App, AppMode
-from services.entities.knowledge_retrieval_inner import InnerKnowledgeRetrieveRequest
+from services.aip_sso.service import AipRuntimeAuthorizationUnavailableError, AipRuntimeResourceDecision, AipSsoService
+from services.entities.knowledge_retrieval_inner import InnerKnowledgeRetrieveRequest, InnerKnowledgeRetrieveUsage
 from services.errors.knowledge_retrieval import (
+    InnerKnowledgeRetrieveAipDeniedError,
+    InnerKnowledgeRetrieveAipUnavailableError,
     InnerKnowledgeRetrieveAppNotFoundError,
     InnerKnowledgeRetrieveAppTenantMismatchError,
     InnerKnowledgeRetrieveDatasetNotFoundError,
@@ -112,6 +115,61 @@ def _build_source() -> Source:
 
 
 class TestInnerKnowledgeRetrievalService:
+    @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
+    @pytest.mark.parametrize(
+        ("second_decision", "expected_error", "outcome"),
+        [
+            (
+                AipRuntimeResourceDecision("decision-2", False, "denied"),
+                InnerKnowledgeRetrieveAipDeniedError,
+                "unknown",
+            ),
+            (AipRuntimeAuthorizationUnavailableError(), InnerKnowledgeRetrieveAipUnavailableError, "unknown"),
+            (AipRuntimeResourceDecision("decision-2", True, None), None, "succeeded"),
+        ],
+    )
+    @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")
+    def test_aip_authorizes_each_dataset_before_query(
+        self, rag, sqlite_session, second_decision, expected_error, outcome
+    ) -> None:
+        _persist_state(sqlite_session, _app(), _dataset(dataset_id=DATASET_1_ID), _dataset(dataset_id=DATASET_2_ID))
+        request = _build_request(authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"})
+        aip = create_autospec(AipSsoService, instance=True)
+        aip.authorize_resource_invocation.side_effect = [
+            AipRuntimeResourceDecision("decision-1", True, None),
+            second_decision,
+        ]
+        rag.return_value.knowledge_retrieval.return_value = []
+        rag.return_value.llm_usage = InnerKnowledgeRetrieveUsage(
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            prompt_unit_price="0",
+            completion_unit_price="0",
+            prompt_price_unit="0",
+            completion_price_unit="0",
+            prompt_price="0",
+            completion_price="0",
+            total_price="0",
+            latency=0,
+        )
+        service = InnerKnowledgeRetrievalService(aip)
+        if expected_error is None:
+            assert service.retrieve(request, sqlite_session).results == []
+            rag.return_value.knowledge_retrieval.assert_called_once()
+            aip.complete_resource_invocation.assert_any_call("decision-2", "call", outcome)
+        else:
+            with pytest.raises(expected_error):
+                service.retrieve(request, sqlite_session)
+            rag.assert_not_called()
+        calls = [call.args[0] for call in aip.authorize_resource_invocation.call_args_list]
+        assert [(call.resource_type, call.action, call.resource_identity) for call in calls] == [
+            ("knowledge", "read", DATASET_1_ID),
+            ("knowledge", "read", DATASET_2_ID),
+        ]
+        assert {call.run_id for call in calls} == {"run"}
+        aip.complete_resource_invocation.assert_any_call("decision-1", "call", outcome)
+
     @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
     @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")
     def test_retrieve_maps_multiple_request_and_skips_enable_api_check(

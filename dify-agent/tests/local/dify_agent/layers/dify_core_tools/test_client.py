@@ -108,6 +108,34 @@ def test_core_tools_client_marks_retryable_http_failures() -> None:
     asyncio.run(scenario())
 
 
+def test_core_tools_client_forwards_trusted_aip_invocation_context() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = cast(dict[str, object], json.loads(request.content.decode("utf-8")))
+        tool = cast(dict[str, object], payload["tool"])
+        authorization = cast(dict[str, str], tool["authorization"])
+        assert authorization["aip_session_id"] == "passport-session"
+        assert authorization["invocation_id"]
+        assert authorization["run_id"] == authorization["invocation_id"]
+        assert authorization["conversation_id"] == "conversation-1"
+        return httpx.Response(200, json={"messages": [], "observation": "ok", "metadata": {}})
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+            client = DifyCoreToolsClient(base_url="http://dify-api", api_key="inner-secret", http_client=http_client)
+            response = await client.invoke(
+                execution_context=_execution_context().model_copy(
+                    update={"aip_session_id": "passport-session", "user_from": "end-user"}
+                ),
+                tool_config=_tool_config().model_copy(update={"provider_type": "api"}),
+                tool_parameters={},
+            )
+            assert response.observation == "ok"
+
+    import asyncio
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     ("error_factory", "expected_substring"),
     [

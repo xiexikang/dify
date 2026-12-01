@@ -50,15 +50,23 @@ class AgentLLMInvokeTarget(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
 
+class AgentLLMInvokeAuthorization(BaseModel):
+    aip_session_id: str = Field(min_length=1, repr=False)
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+
 class AgentLLMInvokeRequest(BaseModel):
     caller: AgentLLMInvokeCaller
     target: AgentLLMInvokeTarget
+    authorization: AgentLLMInvokeAuthorization | None = Field(default=None, repr=False)
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
 
 __all__ = [
     "AgentConfigVersionKind",
+    "AgentLLMInvokeAuthorization",
     "AgentLLMInvokeCaller",
     "AgentLLMInvokeRequest",
     "AgentLLMInvokeTarget",

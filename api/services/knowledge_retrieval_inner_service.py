@@ -2,8 +2,8 @@
 
 This service keeps the internal HTTP contract small while reusing the workflow
 retrieval stack in ``core.rag.retrieval.dataset_retrieval.DatasetRetrieval``.
-The only authorization enforced here is tenant ownership of the caller app and
-requested datasets.
+All callers must pass the tenant ownership checks. AIP runs must also receive
+authorization for every requested Dataset before retrieval starts.
 
 It intentionally does not check ``dataset.enable_api`` or user-level dataset
 permissions. After the caller app and requested datasets pass tenant-scoped
@@ -11,6 +11,8 @@ prechecks, dataset availability and "no usable document" cases are delegated to
 ``DatasetRetrieval`` and may legitimately produce an empty result list instead
 of a separate validation error.
 """
+
+import logging
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,21 +24,35 @@ from graphon.model_runtime.utils.encoders import jsonable_encoder
 from graphon.nodes.llm.entities import ModelConfig
 from models.dataset import Dataset
 from models.model import App
+from services.aip_sso.service import (
+    AipRuntimeAuthorizationUnavailableError,
+    AipRuntimeResourceInvocation,
+    AipSsoService,
+)
 from services.entities.knowledge_retrieval_inner import (
     InnerKnowledgeRetrieveRequest,
     InnerKnowledgeRetrieveResponse,
     InnerKnowledgeRetrieveUsage,
 )
 from services.errors.knowledge_retrieval import (
+    InnerKnowledgeRetrieveAipDeniedError,
+    InnerKnowledgeRetrieveAipUnavailableError,
     InnerKnowledgeRetrieveAppNotFoundError,
     InnerKnowledgeRetrieveAppTenantMismatchError,
     InnerKnowledgeRetrieveDatasetNotFoundError,
     InnerKnowledgeRetrieveDatasetTenantMismatchError,
 )
+from services.web_passport_service import WebPassportAuthenticationRequiredError
+
+logger = logging.getLogger(__name__)
 
 
 class InnerKnowledgeRetrievalService:
     """Validate inner caller scope and delegate to workflow dataset retrieval."""
+
+    def __init__(self, aip_sso: AipSsoService | None = None) -> None:
+        """Bind the AIP policy service when the caller provides a Passport reference."""
+        self._aip_sso = aip_sso
 
     def retrieve(
         self,
@@ -45,8 +61,7 @@ class InnerKnowledgeRetrievalService:
     ) -> InnerKnowledgeRetrieveResponse:
         """Run tenant-scoped retrieval for a trusted internal caller.
 
-        This method only rejects caller app existence/tenant mismatches and
-        requested dataset existence/tenant mismatches. It deliberately leaves
+        AIP runs require an allow decision for every Dataset. This leaves
         ``dataset.enable_api``, user-level dataset permissions, and
         availability/no-usable-document handling to ``DatasetRetrieval`` so the
         inner API stays aligned with workflow retrieval semantics, including
@@ -63,8 +78,59 @@ class InnerKnowledgeRetrievalService:
         self._validate_caller_app(tenant_id=request.caller.tenant_id, app_id=request.caller.app_id, session=session)
         self._validate_datasets(tenant_id=request.caller.tenant_id, dataset_ids=request.dataset_ids, session=session)
 
+        rag_request = self._to_rag_request(request)
+        authorization = request.authorization
+        if authorization is None:
+            return self._retrieve(session, rag_request)
+
+        aip_sso = self._aip_sso
+        if aip_sso is None:
+            raise InnerKnowledgeRetrieveAipUnavailableError()
+        decisions: list[str] = []
+        outcome = "unknown"
+        try:
+            for dataset_id in dict.fromkeys(request.dataset_ids):
+                decision = aip_sso.authorize_resource_invocation(
+                    AipRuntimeResourceInvocation(
+                        session_id=authorization.aip_session_id,
+                        resource_type="knowledge",
+                        action="read",
+                        resource_identity=dataset_id,
+                        provider=None,
+                        model_name=None,
+                        app_id=request.caller.app_id,
+                        tenant_id=request.caller.tenant_id,
+                        end_user_id=request.caller.user_id,
+                        invocation_id=authorization.invocation_id,
+                        conversation_id=authorization.conversation_id,
+                        run_id=authorization.run_id,
+                        trace_id=authorization.trace_id,
+                    )
+                )
+                if not decision.allowed:
+                    raise InnerKnowledgeRetrieveAipDeniedError()
+                decisions.append(decision.decision_id)
+        except WebPassportAuthenticationRequiredError as exc:
+            raise InnerKnowledgeRetrieveAipDeniedError() from exc
+        except AipRuntimeAuthorizationUnavailableError as exc:
+            raise InnerKnowledgeRetrieveAipUnavailableError() from exc
+        else:
+            outcome = "upstream_error"
+            response = self._retrieve(session, rag_request)
+            outcome = "succeeded"
+            return response
+        finally:
+            for decision_id in decisions:
+                try:
+                    aip_sso.complete_resource_invocation(decision_id, authorization.invocation_id, outcome)
+                except Exception:
+                    logger.exception("Could not complete AIP Dataset audit for %s", authorization.invocation_id)
+
+    @staticmethod
+    def _retrieve(session: Session, request: KnowledgeRetrievalRequest) -> InnerKnowledgeRetrieveResponse:
+        """Run the prepared query after its tenant and resource checks pass."""
         rag = DatasetRetrieval()
-        results = rag.knowledge_retrieval(session=session, request=self._to_rag_request(request))
+        results = rag.knowledge_retrieval(session=session, request=request)
         return InnerKnowledgeRetrieveResponse(
             results=results,
             usage=InnerKnowledgeRetrieveUsage.model_validate(jsonable_encoder(rag.llm_usage)),

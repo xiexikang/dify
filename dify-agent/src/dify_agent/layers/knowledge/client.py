@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import ClassVar
+from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
@@ -51,8 +52,19 @@ class _DifyKnowledgeCaller(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
 
 
+class _DifyKnowledgeAuthorization(BaseModel):
+    aip_session_id: str = Field(min_length=1, repr=False)
+    invocation_id: str = Field(min_length=1)
+    run_id: str = Field(min_length=1)
+    conversation_id: str | None = None
+    trace_id: str | None = None
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+
 class _DifyKnowledgeRetrieveRequest(BaseModel):
     caller: _DifyKnowledgeCaller
+    authorization: _DifyKnowledgeAuthorization | None = None
     dataset_ids: list[str]
     query: str
     retrieval: dict[str, JsonValue]
@@ -113,6 +125,10 @@ class DifyKnowledgeBaseClient:
         query: str,
         retrieval: DifyKnowledgeRetrievalConfig,
         metadata_filtering: DifyKnowledgeMetadataFilteringConfig,
+        aip_session_id: str | None = None,
+        run_id: str | None = None,
+        conversation_id: str | None = None,
+        trace_id: str | None = None,
     ) -> DifyKnowledgeRetrieveResponse:
         """Call the inner API and return parsed retrieval results.
 
@@ -122,6 +138,18 @@ class DifyKnowledgeBaseClient:
                 are marked retryable because the model may continue gracefully in
                 those temporary-unavailable cases.
         """
+        authorization = None
+        if aip_session_id is not None:
+            if run_id is None:
+                raise ValueError("AIP knowledge retrieval requires the Agent run ID")
+            authorization = _DifyKnowledgeAuthorization(
+                aip_session_id=aip_session_id,
+                invocation_id=str(uuid4()),
+                run_id=run_id,
+                conversation_id=conversation_id,
+                trace_id=trace_id,
+            )
+
         request_payload = _DifyKnowledgeRetrieveRequest(
             caller=_DifyKnowledgeCaller(
                 tenant_id=tenant_id,
@@ -130,6 +158,7 @@ class DifyKnowledgeBaseClient:
                 user_from=user_from,
                 invoke_from=invoke_from,
             ),
+            authorization=authorization,
             dataset_ids=dataset_ids,
             query=query,
             retrieval=retrieval.to_request_payload(),

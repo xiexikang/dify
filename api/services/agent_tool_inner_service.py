@@ -19,6 +19,7 @@ semantics for all other messages.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
 
@@ -46,9 +47,15 @@ from core.workflow.file_reference import build_file_reference, is_canonical_file
 from graphon.file import File, FileTransferMethod
 from models import ToolFile
 from models.model import App
+from services.aip_sso.service import (
+    AipRuntimeAuthorizationUnavailableError,
+    AipRuntimeResourceInvocation,
+    AipSsoService,
+)
 from services.credentials.refresh import CredentialRefreshUnavailableError
 from services.entities.agent_tool_inner import AgentToolInvokeRequest, AgentToolInvokeResponse
 from services.errors.agent_tool_inner import AgentToolInnerServiceError
+from services.web_passport_service import WebPassportAuthenticationRequiredError
 from services.workflow_run_agg import WorkflowRunAgg
 
 _TOOL_FILE_LINK_TYPES = frozenset(
@@ -58,14 +65,21 @@ _TOOL_FILE_LINK_TYPES = frozenset(
         ToolInvokeMessage.MessageType.LINK,
     }
 )
+logger = logging.getLogger(__name__)
 
 
 class AgentToolInnerService:
     """Invoke one API-owned Agent tool declaration, including explicit plugin-via-core calls."""
 
-    def __init__(self, *, session_factory: Callable[[], Session] = default_session_factory.create_session) -> None:
+    def __init__(
+        self,
+        *,
+        session_factory: Callable[[], Session] = default_session_factory.create_session,
+        aip_sso: AipSsoService | None = None,
+    ) -> None:
         """Bind ``session_factory`` for post-invocation reads; defaults to the configured API session factory."""
         self._session_factory = session_factory
+        self._aip_sso = aip_sso
 
     def invoke(self, request: AgentToolInvokeRequest, *, session: Session) -> AgentToolInvokeResponse:
         """Execute a validated Agent tool request and return serialized messages plus a model observation.
@@ -89,6 +103,59 @@ class AgentToolInnerService:
                 status_code=403,
             )
 
+        decision = None
+        authorization = request.tool.authorization
+        aip_sso = self._aip_sso
+        if authorization is not None:
+            if (
+                aip_sso is None
+                or request.caller.user_from != "end-user"
+                or request.caller.agent_id is None
+                or request.tool.provider_type not in {"api", "mcp"}
+            ):
+                raise AgentToolInnerServiceError(
+                    error_code="invalid_aip_invocation",
+                    description="AIP authorization is only valid for Agent App API and MCP tools.",
+                    status_code=403,
+                )
+            resource_identity = f"{request.tool.provider_id}\n{request.tool.tool_name}"
+            try:
+                decision = aip_sso.authorize_resource_invocation(
+                    AipRuntimeResourceInvocation(
+                        session_id=authorization.aip_session_id,
+                        resource_type=request.tool.provider_type,
+                        action="invoke",
+                        resource_identity=resource_identity,
+                        provider=request.tool.provider_id,
+                        model_name=request.tool.tool_name,
+                        app_id=request.caller.app_id,
+                        tenant_id=request.caller.tenant_id,
+                        end_user_id=request.caller.user_id,
+                        invocation_id=authorization.invocation_id,
+                        conversation_id=request.caller.conversation_id,
+                        run_id=authorization.run_id,
+                        trace_id=authorization.trace_id,
+                    )
+                )
+            except AipRuntimeAuthorizationUnavailableError as exc:
+                raise AgentToolInnerServiceError(
+                    error_code="aip_authorization_unavailable",
+                    description="AIP resource authorization is unavailable.",
+                    status_code=503,
+                ) from exc
+            except WebPassportAuthenticationRequiredError as exc:
+                raise AgentToolInnerServiceError(
+                    error_code="aip_authorization_denied",
+                    description="AIP denied this tool invocation.",
+                    status_code=403,
+                ) from exc
+            if not decision.allowed:
+                raise AgentToolInnerServiceError(
+                    error_code="aip_authorization_denied",
+                    description="AIP denied this tool invocation.",
+                    status_code=403,
+                )
+
         agent_tool = AgentToolEntity(
             provider_type=ToolProviderType.value_of(request.tool.provider_type),
             provider_id=request.tool.provider_id,
@@ -96,6 +163,7 @@ class AgentToolInnerService:
             tool_parameters=dict(request.tool.runtime_parameters),
             credential_id=request.tool.credential_id,
         )
+        outcome = "upstream_error"
         try:
             dify_run_context = DifyRunContext(
                 tenant_id=request.caller.tenant_id,
@@ -138,6 +206,7 @@ class AgentToolInnerService:
                     conversation_id=request.caller.conversation_id,
                 )
             )
+            outcome = "succeeded"
         except CredentialRefreshUnavailableError:
             raise
         except ToolProviderNotFoundError as exc:
@@ -172,6 +241,15 @@ class AgentToolInnerService:
                 description=str(exc),
                 status_code=500,
             ) from exc
+        finally:
+            if decision is not None and aip_sso is not None and authorization is not None:
+                try:
+                    aip_sso.complete_resource_invocation(decision.decision_id, authorization.invocation_id, outcome)
+                except Exception:
+                    logger.exception(
+                        "Could not complete AIP tool audit for invocation %s",
+                        authorization.invocation_id,
+                    )
 
         return AgentToolInvokeResponse(
             messages=[message.model_dump(mode="json") for message in transformed_messages],

@@ -16,6 +16,7 @@ from controllers.console.app.wraps import with_session
 from controllers.inner_api import inner_api_ns
 from controllers.inner_api.wraps import plugin_inner_api_only
 from core.workflow.nodes.knowledge_retrieval import exc as retrieval_exc
+from extensions.ext_application_services import application_services
 from libs.exception import BaseHTTPException
 from services.entities.knowledge_retrieval_inner import InnerKnowledgeRetrieveRequest, InnerKnowledgeRetrieveResponse
 from services.errors.knowledge_retrieval import ExternalKnowledgeRetrievalError, InnerKnowledgeRetrievalServiceError
@@ -68,6 +69,7 @@ class InnerKnowledgeRetrieveApi(Resource):
             422: "Invalid retrieval configuration",
             429: "Knowledge retrieval rate limited",
             502: "External knowledge retrieval failed",
+            503: "AIP resource authorization is unavailable",
             500: "Unexpected knowledge retrieval failure",
         }
     )
@@ -79,12 +81,13 @@ class InnerKnowledgeRetrieveApi(Resource):
         except ValidationError as exc:
             raise InnerKnowledgeRetrievalHttpError(
                 error_code="invalid_request",
-                description=str(exc),
+                description=exc.json(include_input=False, include_context=False),
                 status_code=400,
             ) from exc
 
         try:
-            response = InnerKnowledgeRetrievalService().retrieve(payload, session=session)
+            aip_sso = application_services().aip_sso if payload.authorization is not None else None
+            response = InnerKnowledgeRetrievalService(aip_sso).retrieve(payload, session=session)
         except InnerKnowledgeRetrievalServiceError as exc:
             raise InnerKnowledgeRetrievalHttpError(
                 error_code=exc.error_code,

@@ -258,6 +258,7 @@ class AgentBackendAgentAppRunInput(BaseModel):
     """
 
     model: AgentBackendModelConfig
+    aip_session_id: str | None = Field(default=None, repr=False)
     execution_context: DifyExecutionContextLayerConfig
     backend_binding_ref: str = Field(min_length=1)
     user_prompt: str
@@ -375,6 +376,7 @@ class AgentBackendRunRequestBuilder:
                         model_settings=_agent_model_settings(run_input.model.model_settings),
                         context_window_tokens=run_input.model.context_window_tokens,
                         supported_modalities=run_input.model.supported_modalities,
+                        aip_session_id=run_input.aip_session_id,
                     ).model_dump(mode="json"),
                 ),
                 RunLayerSpec(
@@ -603,6 +605,7 @@ def redact_for_agent_backend_log(value: object) -> object:
             key_text = str(key).lower()
             if (
                 any(part in key_text for part in _SENSITIVE_KEY_PARTS)
+                or key_text == "aip_session_id"
                 or (is_multimodal_file and key_text == "url")
                 or (key_text == "tracing" and item is not None)
             ):

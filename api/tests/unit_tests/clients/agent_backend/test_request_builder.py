@@ -542,6 +542,19 @@ def test_agent_backend_log_redacts_multimodal_file_transport() -> None:
     assert redacted["metadata"]["source_url"] == "https://example.com/docs"
 
 
+def test_agent_backend_log_redacts_aip_session_reference() -> None:
+    run_input = _agent_app_input().model_copy(update={"aip_session_id": "opaque-session-secret"})
+    request = AgentBackendRunRequestBuilder().build_for_agent_app(run_input)
+
+    serialized = request.model_dump(mode="json")
+    llm_layer = next(layer for layer in serialized["composition"]["layers"] if layer["name"] == "llm")
+    assert llm_layer["config"]["aip_session_id"] == "opaque-session-secret"
+
+    redacted = cast(dict[str, Any], redact_for_agent_backend_log(request))
+    redacted_llm = next(layer for layer in redacted["composition"]["layers"] if layer["name"] == "llm")
+    assert redacted_llm["config"]["aip_session_id"] == "[REDACTED]"
+
+
 def test_agent_app_request_builder_keeps_build_draft_prompt_when_agent_soul_prompt_is_blank() -> None:
     run_input = _agent_app_input().model_copy(
         update={"agent_soul_prompt": "   ", "agent_config_version_kind": "build_draft"}

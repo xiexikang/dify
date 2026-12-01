@@ -8,10 +8,12 @@ import pytest
 
 from core.logging.context import (
     clear_request_context,
+    get_aip_sso_session_id,
     get_identity_context,
     get_request_id,
     get_trace_id,
     init_request_context,
+    set_aip_sso_session_id,
     set_identity_context,
 )
 
@@ -128,3 +130,14 @@ class TestLoggingContext:
         clear_request_context()
 
         assert get_identity_context() == ("", "", "")
+
+    def test_aip_session_context_is_cleared_between_requests(self) -> None:
+        set_aip_sso_session_id("verified-session")
+        assert get_aip_sso_session_id() == "verified-session"
+
+        init_request_context()
+        assert get_aip_sso_session_id() is None
+
+        set_aip_sso_session_id("verified-session")
+        clear_request_context()
+        assert get_aip_sso_session_id() is None

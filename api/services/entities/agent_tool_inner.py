@@ -27,6 +27,16 @@ class AgentToolInvokeCaller(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
 
 
+class AgentToolInvokeAuthorization(BaseModel):
+    aip_session_id: str = Field(min_length=1, repr=False)
+    invocation_id: str = Field(min_length=1, max_length=100)
+    run_id: str = Field(min_length=1, max_length=255)
+    conversation_id: str | None = Field(default=None, max_length=255)
+    trace_id: str | None = Field(default=None, max_length=100)
+
+    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+
+
 class AgentToolInvokeTarget(BaseModel):
     """One tool invocation payload.
 
@@ -41,6 +51,7 @@ class AgentToolInvokeTarget(BaseModel):
     credential_id: str | None = None
     tool_parameters: dict[str, JsonValue] = Field(default_factory=dict)
     runtime_parameters: dict[str, JsonValue] = Field(default_factory=dict)
+    authorization: AgentToolInvokeAuthorization | None = Field(default=None, repr=False)
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
 

@@ -254,6 +254,7 @@ class DifyKnowledgeBaseLayerConfig(BaseModel):
     """
 
     execution_context: str = "execution_context"
+    aip_session_id: str | None = Field(default=None, repr=False)
 
     sets: list[DifyKnowledgeSetConfig]
     max_result_content_chars: int = Field(default=2000, ge=1)

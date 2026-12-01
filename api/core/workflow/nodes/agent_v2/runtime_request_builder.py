@@ -843,7 +843,10 @@ def build_shell_layer_config(agent_soul: AgentSoulConfig) -> DifyShellLayerConfi
 
 
 def build_knowledge_layer_config(
-    agent_soul: AgentSoulConfig, *, variable_pool: VariablePoolReader | None = None
+    agent_soul: AgentSoulConfig,
+    *,
+    variable_pool: VariablePoolReader | None = None,
+    aip_session_id: str | None = None,
 ) -> DifyKnowledgeBaseLayerConfig | None:
     """Map Agent Soul knowledge sets into one Dify knowledge-base layer.
 
@@ -862,6 +865,7 @@ def build_knowledge_layer_config(
         return None
 
     return DifyKnowledgeBaseLayerConfig(
+        aip_session_id=aip_session_id,
         sets=[
             DifyKnowledgeSetConfig(
                 id=knowledge_set.id,

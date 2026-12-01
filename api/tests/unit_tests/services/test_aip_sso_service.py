@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from services.aip_sso.service import AipClient, AipSsoService
+from services.aip_sso.service import AipClient, AipRuntimeResourceDecision, AipRuntimeResourceInvocation, AipSsoService
 from services.entities.passport_entities import WebAppRecord, WebPassportRequest
 from services.web_passport_service import WebPassportAuthenticationRequiredError
 
@@ -26,6 +26,8 @@ class ExternalPorts:
         self.allowed = True
         self.now = 1000
         self.user_calls = 0
+        self.runtime_invocations = []
+        self.completions = []
 
     def app(self, app_code):
         return {APP.app_code: APP, OTHER.app_code: OTHER}[app_code]
@@ -61,6 +63,13 @@ class ExternalPorts:
 
     def timestamp(self):
         return self.now
+
+    def runtime_resource_access(self, _token, invocation, *, app_code):
+        self.runtime_invocations.append((invocation, app_code))
+        return AipRuntimeResourceDecision("decision-1", True, None)
+
+    def complete_runtime_resource_access(self, decision_id, invocation_id, outcome):
+        self.completions.append((decision_id, invocation_id, outcome))
 
 
 @pytest.fixture
@@ -140,6 +149,57 @@ def test_unmanaged_application_uses_existing_passport_path(domain):
     ports.clients.clear()
     assert service.issue(APP, WebPassportRequest(APP.app_code, None, None)) is None
     assert not service.validate_passport({}, APP.app_id, APP.app_code)
+
+
+def test_runtime_resource_authorization_uses_bound_session_and_completion(domain):
+    service, ports = domain
+    _, (_, _, passport) = login(service)
+    claims = json.loads(passport)
+    invocation = AipRuntimeResourceInvocation(
+        session_id=claims["session_id"],
+        resource_type="model",
+        action="invoke",
+        resource_identity="provider/model-runtime/gpt-test",
+        provider="provider/model-runtime",
+        model_name="gpt-test",
+        app_id=APP.app_id,
+        tenant_id=APP.tenant_id,
+        end_user_id=claims["end_user_id"],
+        invocation_id="invocation-1",
+        conversation_id="conversation-1",
+        run_id="run-1",
+        trace_id="trace-1",
+    )
+
+    decision = service.authorize_resource_invocation(invocation)
+    service.complete_resource_invocation(decision.decision_id, invocation.invocation_id, "succeeded")
+
+    assert ports.runtime_invocations == [(invocation, APP.app_code)]
+    assert ports.completions == [("decision-1", "invocation-1", "succeeded")]
+
+
+def test_runtime_resource_authorization_rejects_mismatched_app_or_user(domain):
+    service, _ = domain
+    _, (_, _, passport) = login(service)
+    claims = json.loads(passport)
+    invocation = AipRuntimeResourceInvocation(
+        session_id=claims["session_id"],
+        resource_type="model",
+        action="invoke",
+        resource_identity="provider/model-runtime/gpt-test",
+        provider="provider/model-runtime",
+        model_name="gpt-test",
+        app_id="another-app",
+        tenant_id=APP.tenant_id,
+        end_user_id=claims["end_user_id"],
+        invocation_id="invocation-1",
+        conversation_id=None,
+        run_id="run-1",
+        trace_id=None,
+    )
+
+    with pytest.raises(WebPassportAuthenticationRequiredError, match="identity changed"):
+        service.authorize_resource_invocation(invocation)
 
 
 @pytest.mark.parametrize(

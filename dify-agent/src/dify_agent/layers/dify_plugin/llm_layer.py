@@ -31,6 +31,7 @@ class Capability(AbstractCapability[Deps]):
             inner_api_url=deps.services.inner_api_url,
             inner_api_key=deps.services.inner_api_key,
             execution_context=ExecutionContextConfig.model_validate(deps.layers[config.execution_context]["config"]),
+            aip_session_id=config.aip_session_id,
             agent_run_id=deps.run_id,
             http_client=deps.services.dify_api_http_client,
         )
