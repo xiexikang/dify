@@ -318,6 +318,44 @@ class TestAgentAppRuntimeRequestBuilder:
 
         assert exc.value.error_code == "aip_plugin_tools_unsupported"
 
+    def test_aip_managed_run_rejects_knowledge_fs_spaces(self):
+        soul = _soul_with_model()
+        soul.knowledge = AgentSoulConfig.model_validate(
+            {
+                "knowledge": {
+                    "spaces": [
+                        {
+                            "id": "space-1",
+                            "control_space_id": "00000000-0000-4000-8000-000000000001",
+                            "name": "Private Space",
+                        }
+                    ]
+                }
+            }
+        ).knowledge
+        builder = AgentAppRuntimeRequestBuilder(dify_tools_builder=_NoToolsBuilder())  # type: ignore[arg-type]
+        context = replace(_ctx(soul), aip_session_id="aip-session-1")
+
+        with pytest.raises(AgentAppRuntimeRequestBuildError) as exc:
+            builder.build(context)
+
+        assert exc.value.error_code == "aip_knowledge_fs_unsupported"
+
+    def test_aip_managed_run_omits_shell_when_shell_is_enabled(self, monkeypatch: pytest.MonkeyPatch):
+        apply_config_overrides(monkeypatch, AGENT_SHELL_ENABLED=True)
+        builder = AgentAppRuntimeRequestBuilder(dify_tools_builder=_NoToolsBuilder())  # type: ignore[arg-type]
+        context = replace(
+            _ctx(_soul_with_model(), capture_available_tools=True),
+            aip_session_id="aip-session-1",
+        )
+
+        result = builder.build(context)
+
+        layer_names = [layer.name for layer in result.request.composition.layers]
+        assert DIFY_SHELL_LAYER_ID not in layer_names
+        assert DIFY_CONFIG_LAYER_ID not in layer_names
+        assert result.available_tools == ()
+
     def test_build_maps_soul_to_run_request(self, model_context_window_calls: list[tuple[object, str, str]]):
         builder = AgentAppRuntimeRequestBuilder(
             dify_tools_builder=_NoToolsBuilder(),  # type: ignore[arg-type]

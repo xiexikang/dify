@@ -148,6 +148,11 @@ class AgentAppRuntimeRequestBuilder:
                 "aip_plugin_tools_unsupported",
                 "AIP-managed Agent App runs do not support plugin tools.",
             )
+        if context.aip_session_id is not None and agent_soul.knowledge.spaces:
+            raise AgentAppRuntimeRequestBuildError(
+                "aip_knowledge_fs_unsupported",
+                "AIP-managed Agent App runs do not support KnowledgeFS spaces.",
+            )
         if tool_layers.plugin_tools is not None or tool_layers.core_tools is not None or agent_soul.tools.cli_tools:
             metadata["agent_tools"] = {
                 "dify_tool_count": len(tool_layers.exposed_tool_names()),
@@ -193,6 +198,7 @@ class AgentAppRuntimeRequestBuilder:
 
         tracing_hooks = application_tracing_hooks()
         shell_config = build_shell_layer_config(agent_soul)
+        include_shell = dify_config.AGENT_SHELL_ENABLED and context.aip_session_id is None
         request = self._request_builder.build_for_agent_app(
             AgentBackendAgentAppRunInput(
                 model=AgentBackendModelConfig(
@@ -232,8 +238,8 @@ class AgentAppRuntimeRequestBuilder:
                 core_tools=tool_layers.core_tools,
                 knowledge=build_knowledge_layer_config(agent_soul, aip_session_id=context.aip_session_id),
                 knowledge_fs=knowledge_fs_config,
-                config_layer_config=config_layer_config,
-                include_shell=dify_config.AGENT_SHELL_ENABLED,
+                config_layer_config=None if context.aip_session_id is not None else config_layer_config,
+                include_shell=include_shell,
                 shell_config=shell_config,
                 session_snapshot=context.session_snapshot,
                 idempotency_key=context.idempotency_key,
@@ -249,7 +255,7 @@ class AgentAppRuntimeRequestBuilder:
             available_tools=(
                 build_runtime_tool_definitions(
                     tool_layers=tool_layers,
-                    include_shell=dify_config.AGENT_SHELL_ENABLED,
+                    include_shell=include_shell,
                 )
                 if context.capture_available_tools
                 else ()
