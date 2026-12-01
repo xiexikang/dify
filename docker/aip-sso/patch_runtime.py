@@ -43,6 +43,20 @@ def patch(root: Path) -> None:
     )
     knowledge_config.write_text(source, newline="\n")
 
+    plugin_config_spec = importlib.util.find_spec("dify_agent.layers.dify_plugin.configs")
+    if plugin_config_spec is None or plugin_config_spec.origin is None:
+        raise RuntimeError("Could not locate the Agent plugin LLM config")
+    plugin_config = Path(plugin_config_spec.origin)
+    source = plugin_config.read_text()
+    source = replace_once(
+        source,
+        "    model: str\n    model_settings: ModelSettings | None = None",
+        "    model: str\n"
+        "    aip_session_id: str | None = Field(default=None, repr=False)\n"
+        "    model_settings: ModelSettings | None = None",
+    )
+    plugin_config.write_text(source, newline="\n")
+
     composition = root / "extensions/ext_application_services.py"
     source = composition.read_text()
     source = replace_once(
