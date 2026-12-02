@@ -15,6 +15,7 @@ from controllers.console import console_ns
 from controllers.console.wraps import model_validate, setup_required, with_current_tenant_id
 from extensions.ext_application_services import application_services
 from fields.base import ResponseModel
+from graphon.model_runtime.entities.model_entities import ModelType
 from libs.login import login_required
 from libs.token import is_admin_api_key_request
 from services.aip_resource_connections import ConnectionUnavailableError
@@ -23,6 +24,7 @@ from services.aip_resource_connections import ConnectionUnavailableError
 class ModelConnectionRequest(BaseModel):
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
+    model_type: ModelType = ModelType.LLM
 
 
 class ResourceConnectionResponse(ResponseModel):
@@ -62,7 +64,7 @@ class ModelConnectionApi(Resource):
         """Return the authenticated workspace's model connection; propagate sanitized resolution errors."""
         try:
             result = application_services().aip_resource_connections.model(
-                tenant_id=tenant_id, provider=args.provider, model=args.model
+                tenant_id=tenant_id, provider=args.provider, model=args.model, model_type=args.model_type
             )
         except ConnectionUnavailableError as error:
             return {"code": "aip_connection_unavailable", "message": str(error)}, 422, {"Cache-Control": "no-store"}

@@ -4,7 +4,7 @@ import base64
 import hashlib
 import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urlencode, urlsplit
 
@@ -39,14 +39,24 @@ class AipRuntimeResourceInvocation:
 
 
 @dataclass(frozen=True)
-class AipRuntimeResourceDecision:
-    decision_id: str
-    allowed: bool
-    reason: str | None
+class AipRuntimeResourceRoute:
+    """A server-resolved gateway connection with an optional gateway-assigned resource UUID."""
+
+    resource_id: int
+    source_id: str
+    source_type: str
+    resource_uuid: str | None
+    url: str = field(repr=False)
+    method: str
+    headers: dict[str, str] = field(repr=False)
+    body: dict[str, Any] = field(repr=False)
+    model_name: str | None = None
+    info: dict[str, Any] = field(default_factory=dict, repr=False)
+    transport: str | None = None
 
 
 class AipRuntimeAuthorizationUnavailableError(RuntimeError):
-    """Raised when the runtime authorization service cannot return a decision."""
+    """Raised when AIP cannot resolve the runtime resource route."""
 
 
 class AipSsoGateway(Protocol):
@@ -62,10 +72,9 @@ class AipSsoGateway(Protocol):
     def verify(self, token: str) -> dict[str, Any]: ...
     def sign(self, claims: Mapping[str, Any]) -> str: ...
     def timestamp(self) -> int: ...
-    def runtime_resource_access(
+    def runtime_resource_route(
         self, token: str, invocation: AipRuntimeResourceInvocation, *, app_code: str
-    ) -> AipRuntimeResourceDecision: ...
-    def complete_runtime_resource_access(self, decision_id: str, invocation_id: str, outcome: str) -> None: ...
+    ) -> AipRuntimeResourceRoute: ...
 
 
 class AipSsoService:
@@ -224,8 +233,13 @@ class AipSsoService:
         self._require_binding(claims, app, client, "webapp")
         return True
 
-    def authorize_resource_invocation(self, invocation: AipRuntimeResourceInvocation) -> AipRuntimeResourceDecision:
-        """Authorize one resolved resource action using the server-held OAuth session."""
+    def route_resource_invocation(self, invocation: AipRuntimeResourceInvocation) -> AipRuntimeResourceRoute:
+        """Resolve a bound resource using the server-held app/user OAuth session.
+
+        Session and caller identity must agree. The returned route carries the
+        gateway credentials, where the actual request receives authorization
+        and audit processing. Expired or mismatched sessions raise an auth error.
+        """
         session = self._gateway.read("session", invocation.session_id)
         if session is None or session.get("session_id") != invocation.session_id:
             raise WebPassportAuthenticationRequiredError("AIP session expired")
@@ -239,11 +253,7 @@ class AipSsoService:
             or not session.get("upstream_token")
         ):
             raise WebPassportAuthenticationRequiredError("AIP session identity changed")
-        return self._gateway.runtime_resource_access(session["upstream_token"], invocation, app_code=app.app_code)
-
-    def complete_resource_invocation(self, decision_id: str, invocation_id: str, outcome: str) -> None:
-        """Record the terminal state of an already-authorized resource action."""
-        self._gateway.complete_runtime_resource_access(decision_id, invocation_id, outcome)
+        return self._gateway.runtime_resource_route(session["upstream_token"], invocation, app_code=app.app_code)
 
     def _issue(self, app: WebAppRecord, claims: Mapping[str, Any]) -> WebPassportResult:
         now = self._gateway.timestamp()

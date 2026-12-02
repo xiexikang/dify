@@ -19,7 +19,6 @@ semantics for all other messages.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
 
@@ -47,11 +46,13 @@ from core.workflow.file_reference import build_file_reference, is_canonical_file
 from graphon.file import File, FileTransferMethod
 from models import ToolFile
 from models.model import App
+from services.aip_sso.runtime import AipGatewayError
 from services.aip_sso.service import (
     AipRuntimeAuthorizationUnavailableError,
     AipRuntimeResourceInvocation,
     AipSsoService,
 )
+from services.aip_sso.tools import bind_gateway_tool
 from services.credentials.refresh import CredentialRefreshUnavailableError
 from services.entities.agent_tool_inner import AgentToolInvokeRequest, AgentToolInvokeResponse
 from services.errors.agent_tool_inner import AgentToolInnerServiceError
@@ -65,7 +66,6 @@ _TOOL_FILE_LINK_TYPES = frozenset(
         ToolInvokeMessage.MessageType.LINK,
     }
 )
-logger = logging.getLogger(__name__)
 
 
 class AgentToolInnerService:
@@ -103,10 +103,12 @@ class AgentToolInnerService:
                 status_code=403,
             )
 
-        decision = None
+        route = None
+        context_id = request.caller.conversation_id or ""
         authorization = request.tool.authorization
         aip_sso = self._aip_sso
         if authorization is not None:
+            context_id = context_id or authorization.run_id
             if (
                 aip_sso is None
                 or request.caller.user_from != "end-user"
@@ -120,7 +122,7 @@ class AgentToolInnerService:
                 )
             resource_identity = f"{request.tool.provider_id}\n{request.tool.tool_name}"
             try:
-                decision = aip_sso.authorize_resource_invocation(
+                route = aip_sso.route_resource_invocation(
                     AipRuntimeResourceInvocation(
                         session_id=authorization.aip_session_id,
                         resource_type=request.tool.provider_type,
@@ -139,22 +141,16 @@ class AgentToolInnerService:
                 )
             except AipRuntimeAuthorizationUnavailableError as exc:
                 raise AgentToolInnerServiceError(
-                    error_code="aip_authorization_unavailable",
-                    description="AIP resource authorization is unavailable.",
+                    error_code="aip_resource_route_unavailable",
+                    description="AIP resource route is unavailable.",
                     status_code=503,
                 ) from exc
             except WebPassportAuthenticationRequiredError as exc:
                 raise AgentToolInnerServiceError(
-                    error_code="aip_authorization_denied",
-                    description="AIP denied this tool invocation.",
+                    error_code="aip_resource_route_denied",
+                    description="AIP tool session or binding is unavailable.",
                     status_code=403,
                 ) from exc
-            if not decision.allowed:
-                raise AgentToolInnerServiceError(
-                    error_code="aip_authorization_denied",
-                    description="AIP denied this tool invocation.",
-                    status_code=403,
-                )
 
         agent_tool = AgentToolEntity(
             provider_type=ToolProviderType.value_of(request.tool.provider_type),
@@ -163,7 +159,6 @@ class AgentToolInnerService:
             tool_parameters=dict(request.tool.runtime_parameters),
             credential_id=request.tool.credential_id,
         )
-        outcome = "upstream_error"
         try:
             dify_run_context = DifyRunContext(
                 tenant_id=request.caller.tenant_id,
@@ -184,6 +179,8 @@ class AgentToolInnerService:
                 allow_file_parameters=True,
                 use_default_for_missing_form_parameters=True,
             )
+            if route is not None:
+                tool_runtime = bind_gateway_tool(tool_runtime, route, context_id)
             tool_runtime.runtime.dify_run_context = dify_run_context
             tool_runtime.runtime.tool_invoke_from = (
                 ToolInvokeFrom.WORKFLOW if request.caller.workflow_id is not None else ToolInvokeFrom.AGENT
@@ -206,7 +203,10 @@ class AgentToolInnerService:
                     conversation_id=request.caller.conversation_id,
                 )
             )
-            outcome = "succeeded"
+        except AipGatewayError as exc:
+            raise AgentToolInnerServiceError(
+                error_code=exc.error_code, description=exc.description, status_code=exc.status_code
+            ) from exc
         except CredentialRefreshUnavailableError:
             raise
         except ToolProviderNotFoundError as exc:
@@ -241,15 +241,6 @@ class AgentToolInnerService:
                 description=str(exc),
                 status_code=500,
             ) from exc
-        finally:
-            if decision is not None and aip_sso is not None and authorization is not None:
-                try:
-                    aip_sso.complete_resource_invocation(decision.decision_id, authorization.invocation_id, outcome)
-                except Exception:
-                    logger.exception(
-                        "Could not complete AIP tool audit for invocation %s",
-                        authorization.invocation_id,
-                    )
 
         return AgentToolInvokeResponse(
             messages=[message.model_dump(mode="json") for message in transformed_messages],

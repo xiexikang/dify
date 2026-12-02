@@ -35,20 +35,26 @@ def gateway(sqlite_session_factory: sessionmaker[Session]) -> AIPResourceConnect
         ),
     ],
 )
+@pytest.mark.parametrize("model_type", [ModelType.LLM, ModelType.TEXT_EMBEDDING, ModelType.RERANK])
 def test_model_resolves_runtime_credentials(
-    gateway: AIPResourceConnectionGateway, provider: str, credentials: dict[str, str], url: str
+    gateway: AIPResourceConnectionGateway,
+    provider: str,
+    credentials: dict[str, str],
+    url: str,
+    model_type: ModelType,
 ) -> None:
     """Configured provider credentials resolve to the gateway URL/token contract."""
     configuration = MagicMock(spec=ProviderConfiguration)
     configuration.provider = MagicMock(provider=provider)
     configuration.get_provider_model_setting.return_value = None
     configuration.get_current_credentials.return_value = credentials
-    with patch("services.aip_resource_connection_gateway.ProviderManager") as manager:
+    with patch("services.aip_resource_connection_gateway.create_plugin_provider_manager") as manager:
         manager.return_value.get_configurations.return_value.get.return_value = configuration
-        result = gateway.model(tenant_id=TENANT_ID, provider=provider, model="deepseek-v4-flash")
+        result = gateway.model(tenant_id=TENANT_ID, provider=provider, model="deepseek-v4-flash", model_type=model_type)
     assert result == ResourceConnection(url=url, token="secret")
+    manager.assert_called_once_with(tenant_id=TENANT_ID)
     manager.return_value.get_configurations.assert_called_once_with(tenant_id=TENANT_ID)
-    configuration.get_current_credentials.assert_called_once_with(model_type=ModelType.LLM, model="deepseek-v4-flash")
+    configuration.get_current_credentials.assert_called_once_with(model_type=model_type, model="deepseek-v4-flash")
     assert "secret" not in repr(result)
     assert url not in repr(result)
 
@@ -66,7 +72,7 @@ def test_model_unavailable_is_a_controlled_error(gateway: AIPResourceConnectionG
     configuration.get_current_credentials.return_value = {} if failure == "invalid" else {"api_key": "secret"}
     if failure == "disabled":
         configuration.get_current_credentials.side_effect = ValueError("internal secret")
-    with patch("services.aip_resource_connection_gateway.ProviderManager") as manager:
+    with patch("services.aip_resource_connection_gateway.create_plugin_provider_manager") as manager:
         manager.return_value.get_configurations.return_value.get.return_value = (
             None if failure == "missing" else configuration
         )

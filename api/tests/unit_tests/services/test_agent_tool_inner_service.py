@@ -25,9 +25,11 @@ from graphon.file import File, FileTransferMethod, FileType
 from models import ToolFile
 from models.model import App, AppMode
 from services.agent_tool_inner_service import AgentToolInnerService
-from services.aip_sso.service import AipRuntimeResourceDecision, AipSsoService
+from services.aip_sso.runtime import AipGatewayError
+from services.aip_sso.service import AipRuntimeResourceRoute, AipSsoService
 from services.entities.agent_tool_inner import AgentToolInvokeRequest
 from services.errors.agent_tool_inner import AgentToolInnerServiceError
+from services.web_passport_service import WebPassportAuthenticationRequiredError
 
 
 def _request() -> AgentToolInvokeRequest:
@@ -302,26 +304,23 @@ def test_aip_denial_blocks_managed_tool_dispatch(sqlite_session: Session) -> Non
     }
     request = AgentToolInvokeRequest.model_validate(payload)
     aip_sso = MagicMock(spec=AipSsoService)
-    aip_sso.authorize_resource_invocation.return_value = AipRuntimeResourceDecision(
-        "decision-1", False, "RESOURCE_ACCESS_DENIED"
-    )
+    aip_sso.route_resource_invocation.side_effect = WebPassportAuthenticationRequiredError("binding unavailable")
 
     with patch("services.agent_tool_inner_service.ToolManager.get_agent_tool_runtime") as get_runtime:
-        with pytest.raises(AgentToolInnerServiceError, match="AIP denied this tool invocation"):
+        with pytest.raises(AgentToolInnerServiceError, match="session or binding is unavailable"):
             AgentToolInnerService(aip_sso=aip_sso).invoke(request, session=sqlite_session)
 
-    invocation = aip_sso.authorize_resource_invocation.call_args.args[0]
+    invocation = aip_sso.route_resource_invocation.call_args.args[0]
     assert (invocation.resource_type, invocation.action, invocation.resource_identity) == (
         "api",
         "invoke",
         "provider-1\nlookup",
     )
-    aip_sso.complete_resource_invocation.assert_not_called()
     get_runtime.assert_not_called()
 
 
 @pytest.mark.parametrize("provider_type", ["api", "mcp"])
-def test_aip_tool_failure_completes_audit_after_dispatch(sqlite_session: Session, provider_type: str) -> None:
+def test_aip_tool_failure_preserves_gateway_error_after_dispatch(sqlite_session: Session, provider_type: str) -> None:
     _persist_app(sqlite_session)
     payload = _request().model_dump(mode="python")
     payload["caller"]["user_from"] = "end-user"
@@ -335,21 +334,24 @@ def test_aip_tool_failure_completes_audit_after_dispatch(sqlite_session: Session
     }
     request = AgentToolInvokeRequest.model_validate(payload)
     aip_sso = MagicMock(spec=AipSsoService)
-    aip_sso.authorize_resource_invocation.return_value = AipRuntimeResourceDecision("decision-2", True, None)
+    route = AipRuntimeResourceRoute(1, "RES-1", provider_type, "", "https://gateway/tool", "POST", {}, {})
+    aip_sso.route_resource_invocation.return_value = route
     fake_tool = _FakeTool()
 
     with (
         patch("services.agent_tool_inner_service.ToolManager.get_agent_tool_runtime", return_value=fake_tool),
+        patch("services.agent_tool_inner_service.bind_gateway_tool", return_value=fake_tool) as bind,
         patch(
             "services.agent_tool_inner_service.ToolEngine.generic_invoke",
-            side_effect=ToolInvokeError("managed tool failed"),
+            side_effect=AipGatewayError("aip_gateway_http_error", "HTTP 403", status_code=403),
         ),
     ):
         with pytest.raises(AgentToolInnerServiceError) as exc_info:
             AgentToolInnerService(aip_sso=aip_sso).invoke(request, session=sqlite_session)
 
-    assert exc_info.value.error_code == "agent_tool_invoke_failed"
-    aip_sso.complete_resource_invocation.assert_called_once_with("decision-2", "invocation-2", "upstream_error")
+    assert exc_info.value.error_code == "aip_gateway_http_error"
+    assert exc_info.value.status_code == 403
+    bind.assert_called_once_with(fake_tool, route, "conversation-1")
 
 
 @pytest.mark.parametrize(

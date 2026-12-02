@@ -292,6 +292,20 @@ class ApiTool(Tool):
         if files:
             headers.pop("Content-Type", None)
 
+        return self.send_http_request(
+            method,
+            url,
+            params=params,
+            headers=headers,
+            cookies=cookies,
+            data=body,
+            files=files,
+            timeout=API_TOOL_DEFAULT_TIMEOUT,
+            follow_redirects=True,
+        )
+
+    def send_http_request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        """Dispatch the fully assembled OpenAPI request through the SSRF owner."""
         _method_map = {
             "get": ssrf_proxy.get,
             "head": ssrf_proxy.head,
@@ -308,13 +322,7 @@ class ApiTool(Tool):
         ](  # https://discuss.python.org/t/type-inference-for-function-return-types/42926
             url,
             max_retries=0,
-            params=params,
-            headers=headers,
-            cookies=cookies,
-            data=body,
-            files=files,
-            timeout=API_TOOL_DEFAULT_TIMEOUT,
-            follow_redirects=True,
+            **kwargs,
         )
         return response
 

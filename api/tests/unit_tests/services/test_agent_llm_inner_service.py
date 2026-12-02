@@ -35,7 +35,7 @@ from services.agent_llm_inner_service import (
     AgentLLMInnerServiceError,
     PreparedAgentLLMInvocation,
 )
-from services.aip_sso.service import AipRuntimeAuthorizationUnavailableError, AipRuntimeResourceDecision
+from services.aip_sso.service import AipRuntimeAuthorizationUnavailableError, AipRuntimeResourceRoute
 from services.billing_client import billing
 from services.entities.agent_llm_inner import (
     AgentLLMInvokeAuthorization,
@@ -43,7 +43,10 @@ from services.entities.agent_llm_inner import (
     AgentLLMInvokeRequest,
     AgentLLMInvokeTarget,
 )
+from services.web_passport_service import WebPassportAuthenticationRequiredError
 from tests.helpers.unit.core.model_fixtures import make_model_instance
+
+AIP_ROUTE = AipRuntimeResourceRoute(1, "RES-1", "llm", "", "https://gateway/v1", "POST", {}, {})
 
 
 def _request() -> AgentLLMInvokeRequest:
@@ -664,7 +667,7 @@ def test_standalone_agent_app_gateway_is_attributed_to_app(mocker: MockerFixture
     assert request_metadata["agent_config_version_kind"] == "draft"
 
 
-def test_aip_model_access_is_decided_before_provider_dispatch(
+def test_aip_model_route_bypasses_local_provider_dispatch(
     sqlite_session: Session,
     media_gateway: tuple[AgentLLMInnerService, MagicMock],
     mocker: MockerFixture,
@@ -672,28 +675,30 @@ def test_aip_model_access_is_decided_before_provider_dispatch(
     service, provider_invoke = media_gateway
     request = _request()
     request.caller.agent_mode = "agent_app"
+    request.caller.user_from = "end-user"
     request.authorization = AgentLLMInvokeAuthorization(aip_session_id="opaque-session")
     _persist_app(sqlite_session, request=request)
-    decision = AipRuntimeResourceDecision("decision-1", True, None)
     aip_sso = MagicMock()
-    aip_sso.authorize_resource_invocation.return_value = decision
+    aip_sso.route_resource_invocation.return_value = AIP_ROUTE
     mocker.patch("services.agent_llm_inner_service._aip_sso_service", return_value=aip_sso)
 
     prepared = service.prepare(request)
     assert provider_invoke.call_count == 0
-    assert prepared.aip_decision is decision
-    invocation = aip_sso.authorize_resource_invocation.call_args.args[0]
+    assert prepared.aip_route is AIP_ROUTE
+    assert prepared.model_instance is None
+    invocation = aip_sso.route_resource_invocation.call_args.args[0]
     assert invocation.resource_type == "model"
     assert invocation.action == "invoke"
     assert invocation.session_id == "opaque-session"
-    assert invocation.provider == prepared.model_instance.provider
-    assert invocation.model_name == prepared.model_instance.model_name
+    assert invocation.provider == request.target.provider
+    assert invocation.model_name == request.target.model
     assert invocation.invocation_id == request.caller.invocation_id
 
+    transport = mocker.patch("services.agent_llm_inner_service.stream_gateway_llm", return_value=iter([]))
     assert list(service.invoke(prepared)) == []
-    aip_sso.complete_resource_invocation.assert_called_once_with(
-        decision.decision_id, request.caller.invocation_id, "succeeded"
-    )
+    transport.assert_called_once()
+    assert transport.call_args.args[0] is AIP_ROUTE
+    provider_invoke.assert_not_called()
 
 
 def test_aip_model_denial_does_not_dispatch_to_provider(
@@ -704,17 +709,17 @@ def test_aip_model_denial_does_not_dispatch_to_provider(
     service, provider_invoke = media_gateway
     request = _request()
     request.caller.agent_mode = "agent_app"
+    request.caller.user_from = "end-user"
     request.authorization = AgentLLMInvokeAuthorization(aip_session_id="opaque-session")
     _persist_app(sqlite_session, request=request)
     aip_sso = MagicMock()
-    aip_sso.authorize_resource_invocation.return_value = AipRuntimeResourceDecision("decision-2", False, "denied")
+    aip_sso.route_resource_invocation.side_effect = WebPassportAuthenticationRequiredError("binding denied")
     mocker.patch("services.agent_llm_inner_service._aip_sso_service", return_value=aip_sso)
 
-    with pytest.raises(AgentLLMInnerServiceError, match="denied"):
+    with pytest.raises(AgentLLMInnerServiceError, match="session or binding is unavailable"):
         service.prepare(request)
 
     provider_invoke.assert_not_called()
-    aip_sso.complete_resource_invocation.assert_not_called()
 
 
 def test_aip_authorization_service_failure_fails_closed_with_unavailable_status(
@@ -725,21 +730,22 @@ def test_aip_authorization_service_failure_fails_closed_with_unavailable_status(
     service, provider_invoke = media_gateway
     request = _request()
     request.caller.agent_mode = "agent_app"
+    request.caller.user_from = "end-user"
     request.authorization = AgentLLMInvokeAuthorization(aip_session_id="opaque-session")
     _persist_app(sqlite_session, request=request)
     aip_sso = MagicMock()
-    aip_sso.authorize_resource_invocation.side_effect = AipRuntimeAuthorizationUnavailableError("timed out")
+    aip_sso.route_resource_invocation.side_effect = AipRuntimeAuthorizationUnavailableError("timed out")
     mocker.patch("services.agent_llm_inner_service._aip_sso_service", return_value=aip_sso)
 
     with pytest.raises(AgentLLMInnerServiceError) as error:
         service.prepare(request)
 
-    assert error.value.error_code == "aip_resource_access_unavailable"
+    assert error.value.error_code == "aip_resource_route_unavailable"
     assert error.value.status_code == 503
     provider_invoke.assert_not_called()
 
 
-def test_aip_authorization_does_not_create_pending_decision_for_invalid_media(
+def test_aip_route_is_not_resolved_for_invalid_media(
     sqlite_session: Session,
     media_gateway: tuple[AgentLLMInnerService, MagicMock],
     mocker: MockerFixture,
@@ -747,6 +753,7 @@ def test_aip_authorization_does_not_create_pending_decision_for_invalid_media(
     service, provider_invoke = media_gateway
     request = _request()
     request.caller.agent_mode = "agent_app"
+    request.caller.user_from = "end-user"
     request.authorization = AgentLLMInvokeAuthorization(aip_session_id="opaque-session")
     request.target.prompt_messages = [
         UserPromptMessage(
@@ -762,46 +769,8 @@ def test_aip_authorization_does_not_create_pending_decision_for_invalid_media(
     with pytest.raises(ValueError, match="Invalid managed media reference"):
         service.prepare(request)
 
-    aip_sso.authorize_resource_invocation.assert_not_called()
+    aip_sso.route_resource_invocation.assert_not_called()
     provider_invoke.assert_not_called()
-
-
-@pytest.mark.parametrize("outcome", ["upstream_error", "unknown"])
-def test_aip_model_completion_records_error_or_cancelled_stream(
-    outcome: str,
-    mocker: MockerFixture,
-) -> None:
-    request = _request()
-    request.caller.agent_mode = "agent_app"
-    decision = AipRuntimeResourceDecision("decision-3", True, None)
-    aip_sso = MagicMock()
-    mocker.patch("services.agent_llm_inner_service._aip_sso_service", return_value=aip_sso)
-    model_instance = make_model_instance(provider=request.target.provider, model=request.target.model)
-    prepared = PreparedAgentLLMInvocation(request=request, model_instance=model_instance, aip_decision=decision)
-
-    if outcome == "upstream_error":
-
-        def failing_stream() -> Generator[LLMResultChunk]:
-            raise RuntimeError("provider failed")
-            yield
-
-        mocker.patch.object(model_instance, "invoke_llm", return_value=failing_stream())
-        with pytest.raises(RuntimeError, match="provider failed"):
-            list(AgentLLMInnerService().invoke(prepared))
-    else:
-
-        def open_stream() -> Generator[LLMResultChunk]:
-            yield _chunk("first")
-            yield _chunk("second")
-
-        mocker.patch.object(model_instance, "invoke_llm", return_value=open_stream())
-        stream = AgentLLMInnerService().invoke(prepared)
-        next(stream)
-        stream.close()
-
-    aip_sso.complete_resource_invocation.assert_called_once_with(
-        decision.decision_id, request.caller.invocation_id, outcome
-    )
 
 
 def test_agent_build_draft_gateway_is_attributed_to_build_draft(mocker: MockerFixture) -> None:

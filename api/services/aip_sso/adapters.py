@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from werkzeug.exceptions import Unauthorized
 
 from core.helper import ssrf_proxy
-from core.tools.errors import ToolSSRFError
 from extensions.ext_redis import RedisClientWrapper
 from libs.passport import PassportService
 from models.agent import Agent, AgentScope
@@ -22,8 +21,8 @@ from repositories.web_passport_repository import WebPassportRepository
 from services.aip_sso.service import (
     AipClient,
     AipRuntimeAuthorizationUnavailableError,
-    AipRuntimeResourceDecision,
     AipRuntimeResourceInvocation,
+    AipRuntimeResourceRoute,
 )
 from services.app_scoped_end_user_service import AppScopedEndUserService
 from services.entities.passport_entities import WebAppRecord
@@ -55,10 +54,18 @@ class UserResponse(BaseModel):
     client_id: str = Field(alias="clientId")
 
 
-class RuntimeResourceAccessResponse(BaseModel):
-    allowed: bool
-    decision_id: str = Field(alias="decisionId", min_length=1)
-    reason: str | None = None
+class RuntimeResourceRouteResponse(BaseModel):
+    resource_id: int = Field(alias="resourceId")
+    source_id: str = Field(alias="sourceId", min_length=1)
+    source_type: str = Field(alias="sourceType", min_length=1)
+    resource_uuid: str | None = Field(default=None, alias="resourceUuid")
+    url: str = Field(min_length=1, repr=False)
+    method: str = Field(min_length=1)
+    headers: dict[str, str] = Field(repr=False)
+    body: dict[str, Any] = Field(default_factory=dict, repr=False)
+    model_name: str | None = Field(default=None, alias="modelName")
+    info: dict[str, Any] = Field(default_factory=dict, repr=False)
+    transport: str | None = None
 
 
 class AipSsoInfrastructure:
@@ -201,13 +208,13 @@ class AipSsoInfrastructure:
         """Return current Unix seconds."""
         return int(time.time())
 
-    def runtime_resource_access(
+    def runtime_resource_route(
         self, token: str, invocation: AipRuntimeResourceInvocation, *, app_code: str
-    ) -> AipRuntimeResourceDecision:
+    ) -> AipRuntimeResourceRoute:
         data = self._request(
             "POST",
-            "/runtime-resource-access",
-            response_type=RuntimeResourceAccessResponse,
+            "/runtime-resource-route",
+            response_type=RuntimeResourceRouteResponse,
             headers={"Authorization": f"Bearer {token}", "X-AIP-Dify-Secret": self._secret},
             json={
                 "resourceType": invocation.resource_type,
@@ -227,24 +234,7 @@ class AipSsoInfrastructure:
             },
             runtime_unavailable_error=AipRuntimeAuthorizationUnavailableError,
         )
-        return AipRuntimeResourceDecision(data.decision_id, data.allowed, data.reason)
-
-    def complete_runtime_resource_access(self, decision_id: str, invocation_id: str, outcome: str) -> None:
-        try:
-            response = ssrf_proxy.make_request(
-                "POST",
-                f"{self._base_url}/agent/oauth2/runtime-resource-access/completion",
-                max_retries=0,
-                timeout=10,
-                headers={"X-AIP-Dify-Secret": self._secret},
-                json={"decisionId": decision_id, "invocationId": invocation_id, "outcome": outcome},
-            )
-            response.raise_for_status()
-            envelope = response.json()
-            if not isinstance(envelope, dict) or envelope.get("code") != 0:
-                raise WebPassportAuthenticationRequiredError("AIP denied resource invocation completion")
-        except (httpx.HTTPError, ValueError, KeyError, ToolSSRFError) as exc:
-            raise WebPassportAuthenticationRequiredError("AIP resource invocation audit is unavailable") from exc
+        return AipRuntimeResourceRoute(**data.model_dump())
 
     def _request[T: BaseModel](
         self,
@@ -278,7 +268,13 @@ class AipSsoInfrastructure:
                 )
                 raise WebPassportAuthenticationRequiredError("AIP denied access to this Agent")
             return response_type.model_validate(envelope["data"])
-        except (httpx.HTTPError, ValueError, KeyError, ToolSSRFError) as exc:
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {401, 403}:
+                raise WebPassportAuthenticationRequiredError("AIP session or Agent binding is unavailable") from exc
             if runtime_unavailable_error is not None:
-                raise runtime_unavailable_error("AIP runtime authorization is unavailable") from exc
+                raise runtime_unavailable_error("AIP runtime resource route is unavailable") from exc
+            raise WebPassportAuthenticationRequiredError("AIP authentication service is unavailable") from exc
+        except (httpx.HTTPError, ValueError, KeyError) as exc:
+            if runtime_unavailable_error is not None:
+                raise runtime_unavailable_error("AIP runtime resource route is unavailable") from exc
             raise WebPassportAuthenticationRequiredError("AIP authentication service is unavailable") from exc

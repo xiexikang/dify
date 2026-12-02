@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, HttpUrl, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
 from core.entities.mcp_provider import IdentityMode
-from core.provider_manager import ProviderManager
+from core.plugin.impl.model_runtime_factory import create_plugin_provider_manager
 from graphon.model_runtime.entities.model_entities import ModelType
 from services.aip_resource_connections import ConnectionUnavailableError, ResourceConnection
 from services.tools.mcp_tools_manage_service import MCPToolManageService
@@ -24,16 +24,19 @@ class AIPResourceConnectionGateway:
         """Accept the application session factory and retain it for scoped MCP reads."""
         self._session_factory = session_factory
 
-    def model(self, *, tenant_id: str, provider: str, model: str) -> ResourceConnection:
-        """Resolve the configured LLM's current credentials; reject unsupported runtime semantics."""
-        configuration = ProviderManager().get_configurations(tenant_id=tenant_id).get(provider)
+    def model(
+        self, *, tenant_id: str, provider: str, model: str, model_type: ModelType = ModelType.LLM
+    ) -> ResourceConnection:
+        """Resolve a configured model's current credentials; reject unsupported runtime semantics."""
+        manager = create_plugin_provider_manager(tenant_id=tenant_id)
+        configuration = manager.get_configurations(tenant_id=tenant_id).get(provider)
         if configuration is None:
             raise ConnectionUnavailableError("Dify 模型提供商未配置")
-        setting = configuration.get_provider_model_setting(model_type=ModelType.LLM, model=model)
+        setting = configuration.get_provider_model_setting(model_type=model_type, model=model)
         if setting and setting.load_balancing_enabled:
             raise ConnectionUnavailableError("当前网关连接协议暂不支持 Dify 模型多凭据负载均衡")
         try:
-            credentials = configuration.get_current_credentials(model_type=ModelType.LLM, model=model)
+            credentials = configuration.get_current_credentials(model_type=model_type, model=model)
         except ValueError:
             raise ConnectionUnavailableError("Dify 模型当前凭据不可用，请检查模型状态与凭据策略") from None
         provider_name = configuration.provider.provider

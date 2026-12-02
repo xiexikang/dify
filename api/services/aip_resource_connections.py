@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from graphon.model_runtime.entities.model_entities import ModelType
+
 
 class ConnectionUnavailableError(ValueError):
     """A connection cannot be represented by the gateway's current URL/token contract."""
@@ -17,8 +19,10 @@ class ResourceConnection:
 
 
 class ResourceConnectionQuery(Protocol):
-    def model(self, *, tenant_id: str, provider: str, model: str) -> ResourceConnection:
-        """Resolve a tenant's configured LLM connection or raise ValueError when unsupported."""
+    def model(
+        self, *, tenant_id: str, provider: str, model: str, model_type: ModelType = ModelType.LLM
+    ) -> ResourceConnection:
+        """Resolve a tenant's configured model connection or raise ValueError when unsupported."""
         ...
 
     def mcp(self, *, tenant_id: str, provider_id: str) -> ResourceConnection:

@@ -15,6 +15,7 @@ from controllers.console.workspace.aip_resource_connections import (
     ModelConnectionRequest,
     machine_admin_required,
 )
+from graphon.model_runtime.entities.model_entities import ModelType
 from services.aip_resource_connections import ConnectionUnavailableError, ResourceConnection
 
 MODULE = "controllers.console.workspace.aip_resource_connections"
@@ -63,7 +64,9 @@ def test_connection_response_preserves_workspace_and_prevents_caching(kind: str,
                 tenant_id="workspace",
                 args=ModelConnectionRequest(provider="provider", model="model"),
             )
-            method.assert_called_once_with(tenant_id="workspace", provider="provider", model="model")
+            method.assert_called_once_with(
+                tenant_id="workspace", provider="provider", model="model", model_type=ModelType.LLM
+            )
         else:
             body, status, headers = unwrap(MCPConnectionApi.get)(
                 MCPConnectionApi(), tenant_id="workspace", provider_id=PROVIDER_ID

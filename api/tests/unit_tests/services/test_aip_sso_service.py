@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from services.aip_sso.service import AipClient, AipRuntimeResourceDecision, AipRuntimeResourceInvocation, AipSsoService
+from services.aip_sso.service import AipClient, AipRuntimeResourceInvocation, AipRuntimeResourceRoute, AipSsoService
 from services.entities.passport_entities import WebAppRecord, WebPassportRequest
 from services.web_passport_service import WebPassportAuthenticationRequiredError
 
@@ -27,7 +27,6 @@ class ExternalPorts:
         self.now = 1000
         self.user_calls = 0
         self.runtime_invocations = []
-        self.completions = []
 
     def app(self, app_code):
         return {APP.app_code: APP, OTHER.app_code: OTHER}[app_code]
@@ -64,12 +63,9 @@ class ExternalPorts:
     def timestamp(self):
         return self.now
 
-    def runtime_resource_access(self, _token, invocation, *, app_code):
-        self.runtime_invocations.append((invocation, app_code))
-        return AipRuntimeResourceDecision("decision-1", True, None)
-
-    def complete_runtime_resource_access(self, decision_id, invocation_id, outcome):
-        self.completions.append((decision_id, invocation_id, outcome))
+    def runtime_resource_route(self, token, invocation, *, app_code):
+        self.runtime_invocations.append((token, invocation, app_code))
+        return AipRuntimeResourceRoute(1, "RES-1", "llm", "", "https://gateway/v1", "POST", {}, {})
 
 
 @pytest.fixture
@@ -151,7 +147,7 @@ def test_unmanaged_application_uses_existing_passport_path(domain):
     assert not service.validate_passport({}, APP.app_id, APP.app_code)
 
 
-def test_runtime_resource_authorization_uses_bound_session_and_completion(domain):
+def test_runtime_resource_route_uses_bound_session(domain):
     service, ports = domain
     _, (_, _, passport) = login(service)
     claims = json.loads(passport)
@@ -171,11 +167,10 @@ def test_runtime_resource_authorization_uses_bound_session_and_completion(domain
         trace_id="trace-1",
     )
 
-    decision = service.authorize_resource_invocation(invocation)
-    service.complete_resource_invocation(decision.decision_id, invocation.invocation_id, "succeeded")
+    route = service.route_resource_invocation(invocation)
 
-    assert ports.runtime_invocations == [(invocation, APP.app_code)]
-    assert ports.completions == [("decision-1", "invocation-1", "succeeded")]
+    assert ports.runtime_invocations == [("upstream-token", invocation, APP.app_code)]
+    assert route.url == "https://gateway/v1"
 
 
 def test_runtime_resource_authorization_rejects_mismatched_app_or_user(domain):
@@ -199,7 +194,7 @@ def test_runtime_resource_authorization_rejects_mismatched_app_or_user(domain):
     )
 
     with pytest.raises(WebPassportAuthenticationRequiredError, match="identity changed"):
-        service.authorize_resource_invocation(invocation)
+        service.route_resource_invocation(invocation)
 
 
 @pytest.mark.parametrize(
