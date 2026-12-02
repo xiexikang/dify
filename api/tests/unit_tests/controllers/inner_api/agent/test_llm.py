@@ -22,6 +22,7 @@ from services.agent_llm_inner_service import (
     AgentLLMInnerServiceError,
     PreparedAgentLLMInvocation,
 )
+from services.aip_sso.runtime import AipGatewayError
 from services.entities.agent_llm_inner import AgentLLMInvokeRequest
 from tests.helpers.unit.config_override import config_overrides_context
 from tests.helpers.unit.core.model_fixtures import make_model_instance
@@ -315,4 +316,40 @@ def test_post_preserves_stream_quota_failure() -> None:
     assert error == {
         "error_type": "AgentLLMQuotaExceededError",
         "message": "Insufficient hosted model quota remaining.",
+    }
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 429, 502, 503])
+def test_post_preserves_stream_gateway_failure(status_code: int) -> None:
+    payload = _payload()
+    prepared = PreparedAgentLLMInvocation(
+        request=AgentLLMInvokeRequest.model_validate(payload),
+        model_instance=MagicMock(),
+    )
+    gateway_error = AipGatewayError(
+        "aip_gateway_http_error", "Gateway resource invocation failed.", status_code=status_code
+    )
+    with (
+        _agent_inner_auth(),
+        patch("controllers.inner_api.agent.llm.AgentLLMInnerService.prepare", return_value=prepared),
+        patch("controllers.inner_api.agent.llm.AgentLLMInnerService.invoke", side_effect=gateway_error),
+    ):
+        response = (
+            _flask_app()
+            .test_client()
+            .post(
+                "/inner/api/agent/llm/invoke",
+                json=payload,
+                headers={"X-Inner-Api-Key": "inner-key"},
+            )
+        )
+
+    envelope = json.loads(response.get_data(as_text=True).strip().removeprefix("data: "))
+    assert response.status_code == 200
+    assert envelope["code"] == -status_code
+    assert envelope["data"] is None
+    assert json.loads(envelope["message"]) == {
+        "error_type": "AipGatewayError",
+        "error_code": "aip_gateway_http_error",
+        "message": "Gateway resource invocation failed.",
     }

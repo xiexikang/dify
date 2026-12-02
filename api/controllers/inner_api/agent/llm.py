@@ -15,6 +15,7 @@ from controllers.inner_api.wraps import agent_inner_api_only
 from core.errors.error import QuotaExceededError
 from libs.exception import BaseHTTPException
 from services.agent_llm_inner_service import AgentLLMInnerService, AgentLLMInnerServiceError
+from services.aip_sso.runtime import AipGatewayError
 from services.entities.agent_llm_inner import AgentLLMInvokeRequest
 
 
@@ -102,8 +103,12 @@ class AgentLLMInvokeApi(Resource):
                     "error_type": type(exc).__name__,
                     "message": str(exc) or "Agent LLM invocation failed.",
                 }
+                status_code = 500
+                if isinstance(exc, AipGatewayError):
+                    status_code = exc.status_code
+                    error["error_code"] = exc.error_code
                 envelope = {
-                    "code": -500,
+                    "code": -status_code,
                     "message": json.dumps(error, ensure_ascii=False, separators=(",", ":")),
                     "data": None,
                 }
