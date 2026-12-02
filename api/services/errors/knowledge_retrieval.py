@@ -51,6 +51,15 @@ class InnerKnowledgeRetrieveAipUnavailableError(InnerKnowledgeRetrievalServiceEr
     default_description = "AIP resource authorization is unavailable."
 
 
+class InnerKnowledgeRetrieveGatewayError(InnerKnowledgeRetrievalServiceError):
+    """Preserve a failed gateway/upstream response through the retrieval transport."""
+
+    def __init__(self, error_code: str, description: str, status_code: int) -> None:
+        self.error_code = error_code
+        self.status_code = status_code
+        super().__init__(description)
+
+
 class ExternalKnowledgeRetrievalError(ValueError):
     """Raised when an external dataset retrieval dependency fails.
 

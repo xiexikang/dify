@@ -16,6 +16,32 @@ class _CreditUsageMetadataCarrier(Protocol):
     _request_metadata: Mapping[str, object] | None
 
 
+class ModelInvocationRouter(Protocol):
+    """Execute a provider invocation in the current trusted request scope."""
+
+    def __call__(
+        self, provider: str, model_type: str, model: str, method: str, arguments: Mapping[str, Any]
+    ) -> Any: ...
+
+
+_model_invocation_router: ContextVar[ModelInvocationRouter | None] = ContextVar("model_invocation_router", default=None)
+
+
+def get_model_invocation_router() -> ModelInvocationRouter | None:
+    """Return the scoped transport, or None for the configured provider transport."""
+    return _model_invocation_router.get()
+
+
+@contextmanager
+def use_model_invocation_router(router: ModelInvocationRouter) -> Generator[None]:
+    """Bind a trusted transport for this retrieval and restore its caller's scope on every exit."""
+    token = _model_invocation_router.set(router)
+    try:
+        yield
+    finally:
+        _model_invocation_router.reset(token)
+
+
 def get_credit_usage_metadata() -> Mapping[str, object] | None:
     return _credit_usage_metadata.get()
 

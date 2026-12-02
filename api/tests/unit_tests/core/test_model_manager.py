@@ -16,6 +16,7 @@ from core.entities.provider_entities import (
     RestrictModel,
 )
 from core.errors.error import ModelCurrentlyNotSupportError, ProviderTokenNotInitError
+from core.model_context import use_model_invocation_router
 from core.model_manager import LBModelManager, ModelInstance, ModelManager, QuotaManagedModelInstance
 from core.plugin.impl.model_runtime_factory import create_plugin_model_runtime
 from extensions.ext_redis import redis_client
@@ -24,6 +25,8 @@ from graphon.model_runtime.entities.llm_entities import LLMResult, LLMResultChun
 from graphon.model_runtime.entities.message_entities import AssistantPromptMessage
 from graphon.model_runtime.entities.model_entities import ModelType
 from graphon.model_runtime.entities.provider_entities import ProviderEntity
+from graphon.model_runtime.model_providers.base.rerank_model import RerankModel
+from graphon.model_runtime.model_providers.base.text_embedding_model import TextEmbeddingModel
 from graphon.model_runtime.model_providers.base.tts_model import TTSModel
 from graphon.model_runtime.protocols.tts_runtime import TTSChunk
 from models.provider import ProviderType
@@ -505,6 +508,41 @@ def test_model_instance_adapts_tts_chunks_to_audio_bytes() -> None:
         tts_model.model_runtime, "invoke_tts", return_value=iter([TTSChunk(data=b"audio", mime_type="audio/wav")])
     ):
         assert list(model_instance.invoke_tts(content_text="hello", voice="voice")) == [b"audio"]
+
+
+@pytest.mark.parametrize(
+    ("model_type", "runtime_class", "invoke"),
+    [
+        (ModelType.TEXT_EMBEDDING, TextEmbeddingModel, lambda instance: instance.invoke_text_embedding(["hello"])),
+        (ModelType.RERANK, RerankModel, lambda instance: instance.invoke_rerank("query", ["document"])),
+    ],
+)
+def test_native_retrieval_model_entry_uses_scoped_gateway(model_type, runtime_class, invoke) -> None:
+    manager, bundle = _build_model_manager_bundle(
+        provider_type=ProviderType.CUSTOM, restrict_models=[], model_type=model_type
+    )
+    runtime = create_plugin_model_runtime(tenant_id="tenant-1")
+    bundle.model_type_instance = runtime_class(
+        provider_schema=ProviderEntity(
+            provider="openai",
+            label=I18nObject(en_US="OpenAI"),
+            supported_model_types=[model_type],
+            configurate_methods=[],
+        ),
+        model_runtime=runtime,
+    )
+    instance = manager.get_model_instance("tenant-1", "openai", model_type, "retrieval-model")
+    calls = []
+    expected = object()
+
+    def route(provider, routed_type, model, method, arguments):
+        calls.append((provider, routed_type, model, method, arguments))
+        return expected
+
+    with use_model_invocation_router(route):
+        assert invoke(instance) is expected
+    assert len(calls) == 1
+    assert calls[0][:4] == ("openai", model_type.value, "retrieval-model", "invoke")
 
 
 def test_quota_managed_tts_releases_when_provider_fails_before_first_chunk() -> None:

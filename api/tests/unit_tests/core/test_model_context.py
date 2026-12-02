@@ -1,7 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from core.credit_usage import CreditUsageAppType, CreditUsageCreatedBy
-from core.model_context import get_credit_usage_metadata, use_credit_usage_metadata, with_credit_usage_created_by
+from core.model_context import (
+    get_credit_usage_metadata,
+    get_model_invocation_router,
+    use_credit_usage_metadata,
+    use_model_invocation_router,
+    with_credit_usage_created_by,
+)
 from extensions.otel import propagate_context
 
 
@@ -31,3 +37,19 @@ def test_credit_usage_created_by_decorator_sets_feature() -> None:
         return get_credit_usage_metadata()
 
     assert read_context() == {"created_by": CreditUsageCreatedBy.KNOWLEDGE_RETRIEVAL}
+
+
+def test_model_transport_is_scoped_and_propagates_to_retrieval_threads() -> None:
+    def router(provider, model_type, model, method, arguments):
+        return provider, model_type, model, method, arguments
+
+    try:
+        with use_model_invocation_router(router):
+            assert get_model_invocation_router() is router
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                read_router = propagate_context(get_model_invocation_router)
+                assert executor.submit(read_router).result() is router
+            raise ValueError("retrieval failed")
+    except ValueError:
+        pass
+    assert get_model_invocation_router() is None

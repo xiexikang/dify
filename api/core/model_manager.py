@@ -18,7 +18,7 @@ from core.entities.embedding_type import EmbeddingInputType
 from core.entities.provider_configuration import ProviderConfiguration, ProviderModelBundle
 from core.entities.provider_entities import ModelLoadBalancingConfiguration
 from core.errors.error import ModelCurrentlyNotSupportError, ProviderTokenNotInitError
-from core.model_context import get_credit_usage_metadata
+from core.model_context import get_credit_usage_metadata, get_model_invocation_router
 from core.plugin.impl.model_runtime_factory import bind_model_moderation_policy, create_plugin_provider_manager
 from core.provider_manager import ProviderManager
 from extensions.ext_redis import redis_client
@@ -509,7 +509,18 @@ class ModelInstance:
         :param args: function args
         :param kwargs: function kwargs
         :return:
+
+        A scoped request transport owns actual model execution before provider
+        load balancing. Schema and token-count operations retain their provider.
         """
+        router = get_model_invocation_router()
+        if router is not None and function.__name__ in {"invoke", "invoke_multimodal_rerank"}:
+            return cast(
+                R,
+                router(
+                    self.provider, self.model_type_instance.model_type.value, self.model_name, function.__name__, kwargs
+                ),
+            )
         if not self.load_balancing_manager:
             return function(*args, **kwargs)
 

@@ -182,6 +182,28 @@ class InnerKnowledgeRetrieveRequest(BaseModel):
         return self
 
 
+class InnerKnowledgeGatewayRequest(BaseModel):
+    """Full retrieval and the ordered resource gateways already traversed.
+
+    Only the authenticated gateway upstream accepts this envelope. Progress must
+    be a nonempty prefix of the request's unique datasets and requires an AIP session.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    request: InnerKnowledgeRetrieveRequest
+    routed_dataset_ids: list[str] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_progress(self) -> InnerKnowledgeGatewayRequest:
+        dataset_ids = list(dict.fromkeys(self.request.dataset_ids))
+        if self.request.authorization is None:
+            raise ValueError("Gateway retrieval requires AIP authorization context")
+        if self.routed_dataset_ids != dataset_ids[: len(self.routed_dataset_ids)]:
+            raise ValueError("Gateway progress must follow the requested dataset order")
+        return self
+
+
 class InnerKnowledgeRetrieveUsage(ResponseModel):
     """Serialized LLM usage payload returned by dataset retrieval."""
 

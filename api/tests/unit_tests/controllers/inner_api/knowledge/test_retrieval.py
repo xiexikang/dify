@@ -15,6 +15,7 @@ from services.errors.knowledge_retrieval import (
     ExternalKnowledgeRetrievalError,
     InnerKnowledgeRetrieveAppNotFoundError,
     InnerKnowledgeRetrieveDatasetTenantMismatchError,
+    InnerKnowledgeRetrieveGatewayError,
 )
 from tests.helpers.unit.config_override import config_overrides_context
 
@@ -244,3 +245,57 @@ class TestInnerKnowledgeRetrieveApi:
         assert data["results"][0]["metadata"]["_source"] == "knowledge"
         assert data["results"][0]["title"] == "FAQ.md"
         assert data["usage"]["total_tokens"] == 0
+
+
+@pytest.mark.parametrize(
+    ("secret", "header"), [("gateway-secret", ""), ("gateway-secret", "Bearer wrong"), ("", "Bearer ")]
+)
+def test_gateway_callback_requires_service_secret(inner_api_app: Flask, secret: str, header: str) -> None:
+    with config_overrides_context(AIP_SSO_SERVICE_SECRET=secret):
+        response = inner_api_app.test_client().post(
+            "/inner/api/knowledge/datasets/dataset-1/retrieve", json={}, headers={"Authorization": header}
+        )
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("progress", [["dataset-2"], ["dataset-1", "dataset-1"], []])
+def test_gateway_callback_rejects_invalid_progress(inner_api_app: Flask, progress: list[str]) -> None:
+    payload = _payload()
+    payload["authorization"] = {"aip_session_id": "session", "invocation_id": "call", "run_id": "run"}
+    with config_overrides_context(AIP_SSO_SERVICE_SECRET="gateway-secret"):
+        response = inner_api_app.test_client().post(
+            "/inner/api/knowledge/datasets/dataset-1/retrieve",
+            json={"request": payload, "routed_dataset_ids": progress},
+            headers={"Authorization": "Bearer gateway-secret"},
+        )
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "invalid_request"
+
+
+def test_gateway_callback_requires_aip_context(inner_api_app: Flask) -> None:
+    with config_overrides_context(AIP_SSO_SERVICE_SECRET="gateway-secret"):
+        response = inner_api_app.test_client().post(
+            "/inner/api/knowledge/datasets/dataset-1/retrieve",
+            json={"request": _payload(), "routed_dataset_ids": ["dataset-1"]},
+            headers={"Authorization": "Bearer gateway-secret"},
+        )
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("status", [403, 429, 502, 503])
+@patch("controllers.inner_api.knowledge.retrieval.application_services")
+@patch("controllers.inner_api.knowledge.retrieval.InnerKnowledgeRetrievalService.retrieve")
+def test_gateway_callback_preserves_invocation_errors(retrieve, services, inner_api_app: Flask, status: int) -> None:
+    retrieve.side_effect = InnerKnowledgeRetrieveGatewayError("gateway_failure", "invocation failed", status)
+    payload = _payload()
+    payload["authorization"] = {"aip_session_id": "session", "invocation_id": "call", "run_id": "run"}
+    with config_overrides_context(AIP_SSO_SERVICE_SECRET="gateway-secret"):
+        response = inner_api_app.test_client().post(
+            "/inner/api/knowledge/datasets/dataset-1/retrieve",
+            json={"request": payload, "routed_dataset_ids": ["dataset-1"]},
+            headers={"Authorization": "Bearer gateway-secret"},
+        )
+    assert response.status_code == status
+    assert response.get_json()["code"] == "gateway_failure"
+    assert retrieve.call_args.kwargs["routed_dataset_ids"] == ("dataset-1",)
+    services.assert_called_once()

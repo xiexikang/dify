@@ -2,21 +2,28 @@
 
 from unittest.mock import MagicMock, create_autospec, patch
 
+import httpx
 import pytest
 from sqlalchemy.orm import Session
 
+from core.model_context import get_model_invocation_router
 from core.workflow.nodes.knowledge_retrieval.retrieval import Source, SourceMetadata
+from graphon.model_runtime.entities.llm_entities import LLMUsage
 from models.dataset import Dataset
 from models.model import App, AppMode
-from services.aip_sso.service import AipRuntimeAuthorizationUnavailableError, AipRuntimeResourceDecision, AipSsoService
-from services.entities.knowledge_retrieval_inner import InnerKnowledgeRetrieveRequest, InnerKnowledgeRetrieveUsage
+from services.aip_sso.runtime import AipGatewayError
+from services.aip_sso.service import AipRuntimeResourceRoute, AipSsoService
+from services.entities.knowledge_retrieval_inner import (
+    InnerKnowledgeGatewayRequest,
+    InnerKnowledgeRetrieveRequest,
+    InnerKnowledgeRetrieveUsage,
+)
 from services.errors.knowledge_retrieval import (
-    InnerKnowledgeRetrieveAipDeniedError,
-    InnerKnowledgeRetrieveAipUnavailableError,
     InnerKnowledgeRetrieveAppNotFoundError,
     InnerKnowledgeRetrieveAppTenantMismatchError,
     InnerKnowledgeRetrieveDatasetNotFoundError,
     InnerKnowledgeRetrieveDatasetTenantMismatchError,
+    InnerKnowledgeRetrieveGatewayError,
 )
 from services.knowledge_retrieval_inner_service import InnerKnowledgeRetrievalService
 from tests.helpers.unit.model_factories import make_app, make_dataset
@@ -127,48 +134,52 @@ def _build_source() -> Source:
 
 class TestInnerKnowledgeRetrievalService:
     @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
-    @pytest.mark.parametrize(
-        ("second_decision", "expected_error", "outcome"),
-        [
-            (
-                AipRuntimeResourceDecision("decision-2", False, "denied"),
-                InnerKnowledgeRetrieveAipDeniedError,
-                "unknown",
-            ),
-            (AipRuntimeAuthorizationUnavailableError(), InnerKnowledgeRetrieveAipUnavailableError, "unknown"),
-            (AipRuntimeResourceDecision("decision-2", True, None), None, "succeeded"),
-        ],
-    )
     @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")
-    def test_aip_authorizes_each_dataset_before_query(
-        self, rag, sqlite_session, second_decision, expected_error, outcome
-    ) -> None:
-        _persist_state(
-            sqlite_session,
-            _app(),
-            _dataset(
-                dataset_id=DATASET_1_ID,
-                indexing_technique="high_quality",
-                embedding_model="text-embedding-3-small",
-                embedding_model_provider="openai",
-            ),
-            _dataset(
-                dataset_id=DATASET_2_ID,
-                indexing_technique="high_quality",
-                embedding_model="text-embedding-3-small",
-                embedding_model_provider="openai",
-            ),
+    def test_model_gateway_failure_survives_retrieval_worker_error_handling(self, rag, sqlite_session) -> None:
+        _persist_state(sqlite_session, _app(), _dataset(dataset_id=DATASET_1_ID))
+        request = _build_request(
+            dataset_ids=[DATASET_1_ID],
+            authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"},
         )
-        request = _build_request(authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"})
         aip = create_autospec(AipSsoService, instance=True)
-        aip.authorize_resource_invocation.side_effect = [
-            AipRuntimeResourceDecision("decision-1", True, None),
-            second_decision,
-            AipRuntimeResourceDecision("decision-3", True, None),
-            AipRuntimeResourceDecision("decision-4", True, None),
-            AipRuntimeResourceDecision("decision-5", True, None),
-        ]
-        rag.return_value.knowledge_retrieval.return_value = []
+        aip.route_resource_invocation.side_effect = AipGatewayError("gateway_forbidden", "denied", status_code=403)
+
+        def retrieve_with_handled_model_error(**_kwargs):
+            router = get_model_invocation_router()
+            assert router is not None
+            try:
+                router("openai", "text-embedding", "embedding-model", "invoke", {"texts": ["query"]})
+            except AipGatewayError:
+                return []
+            pytest.fail("Model invocation should have been rejected")
+
+        rag.return_value.knowledge_retrieval.side_effect = retrieve_with_handled_model_error
+        rag.return_value.llm_usage = LLMUsage.empty_usage()
+        with pytest.raises(InnerKnowledgeRetrieveGatewayError) as error:
+            InnerKnowledgeRetrievalService(aip).retrieve(request, sqlite_session, routed_dataset_ids=(DATASET_1_ID,))
+        assert error.value.status_code == 403
+        assert get_model_invocation_router() is None
+
+    @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
+    @patch("services.knowledge_retrieval_inner_service.gateway_request")
+    @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")
+    def test_aip_traverses_each_gateway_then_retrieves_once(self, rag, gateway, sqlite_session) -> None:
+        _persist_state(sqlite_session, _app(), _dataset(dataset_id=DATASET_1_ID), _dataset(dataset_id=DATASET_2_ID))
+        request = _build_request(
+            dataset_ids=[DATASET_1_ID, DATASET_2_ID, DATASET_1_ID],
+            authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"},
+        )
+        aip = create_autospec(AipSsoService, instance=True)
+        aip.route_resource_invocation.side_effect = lambda call: AipRuntimeResourceRoute(
+            resource_id=1,
+            source_id=call.resource_identity,
+            source_type="knowledge",
+            resource_uuid="",
+            url=f"http://gateway/{call.resource_identity}",
+            method="POST",
+            headers={"Authorization": "gateway-secret", "AccessToken": "oauth-user-token"},
+            body={},
+        )
         rag.return_value.llm_usage = InnerKnowledgeRetrieveUsage(
             prompt_tokens=0,
             completion_tokens=0,
@@ -182,80 +193,69 @@ class TestInnerKnowledgeRetrievalService:
             total_price="0",
             latency=0,
         )
+
+        def retrieve(*, session, request):
+            assert session is sqlite_session
+            assert request.dataset_ids == [DATASET_1_ID, DATASET_2_ID, DATASET_1_ID]
+            assert get_model_invocation_router() is not None
+            return [_build_source()]
+
+        rag.return_value.knowledge_retrieval.side_effect = retrieve
         service = InnerKnowledgeRetrievalService(aip)
-        if expected_error is None:
-            assert service.retrieve(request, sqlite_session).results == []
-            rag.return_value.knowledge_retrieval.assert_called_once()
-            aip.complete_resource_invocation.assert_any_call("decision-2", "call", outcome)
-        else:
-            with pytest.raises(expected_error):
-                service.retrieve(request, sqlite_session)
-            rag.assert_not_called()
-        calls = [call.args[0] for call in aip.authorize_resource_invocation.call_args_list]
-        expected_calls = [
-            ("knowledge", "read", DATASET_1_ID),
-            ("knowledge", "read", DATASET_2_ID),
-        ]
-        if expected_error is None:
-            expected_calls.extend(
-                [
-                    ("model", "invoke", "openai/text-embedding-3-small"),
-                    ("model", "invoke", "openai/text-embedding-3-small"),
-                    ("model", "invoke", "cohere/rerank-english-v3.0"),
-                ]
+        progress = []
+
+        def forward(method, url, **kwargs):
+            envelope = InnerKnowledgeGatewayRequest.model_validate(kwargs["json"])
+            assert method == "POST"
+            assert url == f"http://gateway/{envelope.routed_dataset_ids[-1]}"
+            progress.append(list(envelope.routed_dataset_ids))
+            assert envelope.request == request
+            assert kwargs["headers"]["accesstoken"] == "oauth-user-token"
+            result = service.retrieve(
+                envelope.request, sqlite_session, routed_dataset_ids=tuple(envelope.routed_dataset_ids)
             )
-            assert calls[2].model_type == "text-embedding"
-            assert calls[3].model_type == "text-embedding"
-            assert calls[4].model_type == "rerank"
-            aip.complete_resource_invocation.assert_any_call("decision-3", "call", outcome)
-            aip.complete_resource_invocation.assert_any_call("decision-4", "call", outcome)
-            aip.complete_resource_invocation.assert_any_call("decision-5", "call", outcome)
-        assert [(call.resource_type, call.action, call.resource_identity) for call in calls] == expected_calls
-        assert {call.run_id for call in calls} == {"run"}
-        aip.complete_resource_invocation.assert_any_call("decision-1", "call", outcome)
+            return httpx.Response(200, json=result.model_dump(mode="json", by_alias=True))
+
+        gateway.side_effect = forward
+
+        response = service.retrieve(request, sqlite_session)
+
+        assert progress == [[DATASET_1_ID], [DATASET_1_ID, DATASET_2_ID]]
+        assert response.results == [_build_source()]
+        rag.return_value.knowledge_retrieval.assert_called_once()
+        assert get_model_invocation_router() is None
+        assert [call.args[0].resource_identity for call in aip.route_resource_invocation.call_args_list] == [
+            DATASET_1_ID,
+            DATASET_2_ID,
+        ]
 
     @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
-    @pytest.mark.parametrize("search_method", ["semantic_search", "full_text_search", "hybrid_search"])
+    @pytest.mark.parametrize("status", [403, 429, 502, 503])
+    @patch("services.knowledge_retrieval_inner_service.gateway_request")
     @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")
-    def test_single_retrieval_authorizes_dataset_reranker_before_query(
-        self, rag, sqlite_session, search_method: str
-    ) -> None:
-        dataset = _dataset(dataset_id=DATASET_1_ID, indexing_technique="high_quality")
-        dataset.retrieval_model = {
-            "search_method": search_method,
-            "reranking_enable": True,
-            "reranking_model": {
-                "reranking_provider_name": "cohere",
-                "reranking_model_name": "rerank-english-v3.0",
-            },
-        }
-        _persist_state(sqlite_session, _app(), dataset)
-        request = _build_request(
-            dataset_ids=[DATASET_1_ID],
-            retrieval={
-                "mode": "single",
-                "model": {"provider": "openai", "name": "gpt-4o-mini", "mode": "chat"},
-            },
-            authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"},
-        )
+    def test_gateway_failure_stops_before_retrieval(self, rag, gateway, sqlite_session, status) -> None:
+        _persist_state(sqlite_session, _app(), _dataset(dataset_id=DATASET_1_ID), _dataset(dataset_id=DATASET_2_ID))
         aip = create_autospec(AipSsoService, instance=True)
-        aip.authorize_resource_invocation.side_effect = [
-            AipRuntimeResourceDecision("decision-1", True, None),
-            AipRuntimeResourceDecision("decision-2", True, None),
-            AipRuntimeResourceDecision("decision-3", False, "denied"),
-        ]
+        aip.route_resource_invocation.return_value = AipRuntimeResourceRoute(
+            resource_id=1,
+            source_id="knowledge",
+            source_type="knowledge",
+            resource_uuid="",
+            url="http://gateway/retrieval",
+            method="POST",
+            headers={},
+            body={},
+        )
+        gateway.side_effect = AipGatewayError("gateway_failed", "actual HTTP failure", status_code=status)
+        request = _build_request(authorization={"aip_session_id": "session", "invocation_id": "call", "run_id": "run"})
 
-        with pytest.raises(InnerKnowledgeRetrieveAipDeniedError):
+        with pytest.raises(InnerKnowledgeRetrieveGatewayError) as error:
             InnerKnowledgeRetrievalService(aip).retrieve(request, sqlite_session)
 
-        calls = [call.args[0] for call in aip.authorize_resource_invocation.call_args_list]
-        assert [(call.resource_type, call.action, call.resource_identity) for call in calls] == [
-            ("knowledge", "read", DATASET_1_ID),
-            ("model", "invoke", "openai/gpt-4o-mini"),
-            ("model", "invoke", "cohere/rerank-english-v3.0"),
-        ]
-        assert calls[-1].model_type == "rerank"
+        assert error.value.status_code == status
+        assert error.value.error_code == "gateway_failed"
         rag.assert_not_called()
+        assert get_model_invocation_router() is None
 
     @pytest.mark.parametrize("sqlite_session", [(App, Dataset)], indirect=True)
     @patch("services.knowledge_retrieval_inner_service.DatasetRetrieval")

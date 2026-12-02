@@ -2,8 +2,9 @@
 
 This service keeps the internal HTTP contract small while reusing the workflow
 retrieval stack in ``core.rag.retrieval.dataset_retrieval.DatasetRetrieval``.
-All callers must pass the tenant ownership checks. AIP runs must also receive
-authorization for every requested Dataset before retrieval starts.
+All callers must pass the tenant ownership checks. AIP runs traverse every
+requested knowledge resource gateway before retrieval starts, and route internal
+model invocations through their model gateways.
 
 It intentionally does not check ``dataset.enable_api`` or user-level dataset
 permissions. After the caller app and requested datasets pass tenant-scoped
@@ -12,11 +13,14 @@ prechecks, dataset availability and "no usable document" cases are delegated to
 of a separate validation error.
 """
 
-import logging
+from contextlib import closing
+from dataclasses import replace
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from core.model_context import use_model_invocation_router
 from core.rag.entities.metadata_entities import Condition, MetadataFilteringCondition
 from core.rag.retrieval.dataset_retrieval import DatasetRetrieval
 from core.workflow.nodes.knowledge_retrieval.retrieval import KnowledgeRetrievalRequest
@@ -24,12 +28,15 @@ from graphon.model_runtime.utils.encoders import jsonable_encoder
 from graphon.nodes.llm.entities import ModelConfig
 from models.dataset import Dataset
 from models.model import App
+from services.aip_sso.native_models import AipNativeModelRouter
+from services.aip_sso.runtime import AipGatewayError, gateway_headers, gateway_request
 from services.aip_sso.service import (
     AipRuntimeAuthorizationUnavailableError,
     AipRuntimeResourceInvocation,
     AipSsoService,
 )
 from services.entities.knowledge_retrieval_inner import (
+    InnerKnowledgeGatewayRequest,
     InnerKnowledgeRetrieveRequest,
     InnerKnowledgeRetrieveResponse,
     InnerKnowledgeRetrieveUsage,
@@ -41,10 +48,9 @@ from services.errors.knowledge_retrieval import (
     InnerKnowledgeRetrieveAppTenantMismatchError,
     InnerKnowledgeRetrieveDatasetNotFoundError,
     InnerKnowledgeRetrieveDatasetTenantMismatchError,
+    InnerKnowledgeRetrieveGatewayError,
 )
 from services.web_passport_service import WebPassportAuthenticationRequiredError
-
-logger = logging.getLogger(__name__)
 
 
 class InnerKnowledgeRetrievalService:
@@ -58,98 +64,74 @@ class InnerKnowledgeRetrievalService:
         self,
         request: InnerKnowledgeRetrieveRequest,
         session: Session,
+        *,
+        routed_dataset_ids: tuple[str, ...] = (),
     ) -> InnerKnowledgeRetrieveResponse:
-        """Run tenant-scoped retrieval for a trusted internal caller.
+        """Retrieve once after every requested knowledge gateway accepts the request.
 
-        AIP runs require an allow decision for every Dataset. This leaves
-        ``dataset.enable_api``, user-level dataset permissions, and
-        availability/no-usable-document handling to ``DatasetRetrieval`` so the
-        inner API stays aligned with workflow retrieval semantics, including
-        returning ``[]`` when datasets are present but yield no retrievable
-        content.
-
-        Raises:
-            InnerKnowledgeRetrieveAppNotFoundError: The caller app does not exist.
-            InnerKnowledgeRetrieveAppTenantMismatchError: The caller app is outside the caller tenant.
-            InnerKnowledgeRetrieveDatasetNotFoundError: At least one requested dataset does not exist.
-            InnerKnowledgeRetrieveDatasetTenantMismatchError:
-                At least one requested dataset is outside the caller tenant.
+        The HTTP transport authenticates callbacks and validates gateway progress.
+        Each entry validates tenant ownership. Full retrieval configuration crosses
+        each gateway before the original retrieval executes with model routing.
+        Denial, unavailable routing and upstream failure propagate to the caller.
         """
         self._validate_caller_app(tenant_id=request.caller.tenant_id, app_id=request.caller.app_id, session=session)
-        datasets = self._validate_datasets(
-            tenant_id=request.caller.tenant_id, dataset_ids=request.dataset_ids, session=session
-        )
-
+        self._validate_datasets(tenant_id=request.caller.tenant_id, dataset_ids=request.dataset_ids, session=session)
         rag_request = self._to_rag_request(request)
         authorization = request.authorization
         if authorization is None:
             return self._retrieve(session, rag_request)
-
         aip_sso = self._aip_sso
         if aip_sso is None:
             raise InnerKnowledgeRetrieveAipUnavailableError()
-        decisions: list[str] = []
-        outcome = "unknown"
+        invocation = AipRuntimeResourceInvocation(
+            session_id=authorization.aip_session_id,
+            resource_type="knowledge",
+            action="read",
+            resource_identity="",
+            provider=None,
+            model_name=None,
+            app_id=request.caller.app_id,
+            tenant_id=request.caller.tenant_id,
+            end_user_id=request.caller.user_id,
+            invocation_id=authorization.invocation_id,
+            conversation_id=authorization.conversation_id,
+            run_id=authorization.run_id,
+            trace_id=authorization.trace_id,
+        )
+        dataset_ids = list(dict.fromkeys(request.dataset_ids))
         try:
-            for dataset_id in dict.fromkeys(request.dataset_ids):
-                decision = aip_sso.authorize_resource_invocation(
-                    AipRuntimeResourceInvocation(
-                        session_id=authorization.aip_session_id,
-                        resource_type="knowledge",
-                        action="read",
-                        resource_identity=dataset_id,
-                        provider=None,
-                        model_name=None,
-                        app_id=request.caller.app_id,
-                        tenant_id=request.caller.tenant_id,
-                        end_user_id=request.caller.user_id,
-                        invocation_id=authorization.invocation_id,
-                        conversation_id=authorization.conversation_id,
-                        run_id=authorization.run_id,
-                        trace_id=authorization.trace_id,
-                    )
+            if len(routed_dataset_ids) < len(dataset_ids):
+                dataset_id = dataset_ids[len(routed_dataset_ids)]
+                route = aip_sso.route_resource_invocation(replace(invocation, resource_identity=dataset_id))
+                envelope = InnerKnowledgeGatewayRequest(
+                    request=request, routed_dataset_ids=[*routed_dataset_ids, dataset_id]
                 )
-                if not decision.allowed:
-                    raise InnerKnowledgeRetrieveAipDeniedError()
-                decisions.append(decision.decision_id)
-            model_calls = self._resolved_model_calls(request, datasets)
-            for model_type, provider, model_name in model_calls:
-                decision = aip_sso.authorize_resource_invocation(
-                    AipRuntimeResourceInvocation(
-                        session_id=authorization.aip_session_id,
-                        resource_type="model",
-                        action="invoke",
-                        resource_identity=f"{provider}/{model_name}",
-                        provider=provider,
-                        model_name=model_name,
-                        app_id=request.caller.app_id,
-                        tenant_id=request.caller.tenant_id,
-                        end_user_id=request.caller.user_id,
-                        invocation_id=authorization.invocation_id,
-                        conversation_id=authorization.conversation_id,
-                        run_id=authorization.run_id,
-                        trace_id=authorization.trace_id,
-                        model_type=model_type,
+                with closing(
+                    gateway_request(
+                        route.method,
+                        route.url,
+                        headers=gateway_headers(route.headers, authorization.conversation_id or authorization.run_id),
+                        json={**route.body, **envelope.model_dump(mode="json", by_alias=True)},
+                        timeout=300,
                     )
-                )
-                if not decision.allowed:
-                    raise InnerKnowledgeRetrieveAipDeniedError()
-                decisions.append(decision.decision_id)
+                ) as response:
+                    return InnerKnowledgeRetrieveResponse.model_validate_json(response.content)
+            model_router = AipNativeModelRouter(aip_sso, invocation)
+            with use_model_invocation_router(model_router):
+                try:
+                    return self._retrieve(session, rag_request)
+                finally:
+                    model_router.raise_if_failed()
         except WebPassportAuthenticationRequiredError as exc:
             raise InnerKnowledgeRetrieveAipDeniedError() from exc
         except AipRuntimeAuthorizationUnavailableError as exc:
             raise InnerKnowledgeRetrieveAipUnavailableError() from exc
-        else:
-            outcome = "upstream_error"
-            response = self._retrieve(session, rag_request)
-            outcome = "succeeded"
-            return response
-        finally:
-            for decision_id in decisions:
-                try:
-                    aip_sso.complete_resource_invocation(decision_id, authorization.invocation_id, outcome)
-                except Exception:
-                    logger.exception("Could not complete AIP Dataset audit for %s", authorization.invocation_id)
+        except AipGatewayError as exc:
+            raise InnerKnowledgeRetrieveGatewayError(exc.error_code, exc.description, exc.status_code) from exc
+        except ValidationError as exc:
+            raise InnerKnowledgeRetrieveGatewayError(
+                "aip_gateway_response_invalid", "Knowledge gateway returned an invalid response.", 502
+            ) from exc
 
     @staticmethod
     def _retrieve(session: Session, request: KnowledgeRetrievalRequest) -> InnerKnowledgeRetrieveResponse:
@@ -170,7 +152,7 @@ class InnerKnowledgeRetrievalService:
                 f"App '{app_id}' does not belong to tenant '{tenant_id}'"
             )
 
-    def _validate_datasets(self, *, tenant_id: str, dataset_ids: list[str], session: Session) -> list[Dataset]:
+    def _validate_datasets(self, *, tenant_id: str, dataset_ids: list[str], session: Session) -> None:
         datasets = session.scalars(select(Dataset).where(Dataset.id.in_(dataset_ids))).all()
 
         found_ids = {dataset.id for dataset in datasets}
@@ -183,55 +165,6 @@ class InnerKnowledgeRetrievalService:
             raise InnerKnowledgeRetrieveDatasetTenantMismatchError(
                 f"Datasets do not belong to tenant '{tenant_id}': {', '.join(mismatched_ids)}"
             )
-        return datasets
-
-    @staticmethod
-    def _resolved_model_calls(
-        request: InnerKnowledgeRetrieveRequest, datasets: list[Dataset]
-    ) -> list[tuple[str, str, str]]:
-        calls: list[tuple[str, str, str]] = []
-        if request.retrieval.mode == "single" and request.retrieval.model is not None:
-            calls.append(("llm", request.retrieval.model.provider, request.retrieval.model.name))
-        if request.metadata_filtering.mode == "automatic" and request.metadata_filtering.metadata_model_config:
-            model = request.metadata_filtering.metadata_model_config
-            calls.append(("llm", model.provider, model.name))
-        if request.retrieval.mode == "single":
-            for dataset in datasets:
-                if dataset.provider == "external" or dataset.indexing_technique == "economy":
-                    continue
-                retrieval_model = dataset.retrieval_model or {}
-                reranking_model = retrieval_model.get("reranking_model") or {}
-                if (
-                    retrieval_model.get("reranking_enable")
-                    and (retrieval_model.get("reranking_mode") or "reranking_model") == "reranking_model"
-                    and retrieval_model.get("search_method") in {"semantic_search", "full_text_search", "hybrid_search"}
-                    and reranking_model.get("reranking_provider_name")
-                    and reranking_model.get("reranking_model_name")
-                ):
-                    calls.append(
-                        (
-                            "rerank",
-                            reranking_model["reranking_provider_name"],
-                            reranking_model["reranking_model_name"],
-                        )
-                    )
-        if request.retrieval.mode == "multiple":
-            for dataset in datasets:
-                if (
-                    dataset.provider == "vendor"
-                    and dataset.indexing_technique == "high_quality"
-                    and dataset.embedding_model_provider
-                    and dataset.embedding_model
-                ):
-                    calls.append(("text-embedding", dataset.embedding_model_provider, dataset.embedding_model))
-            model = request.retrieval.reranking_model
-            if (
-                request.retrieval.reranking_enable
-                and request.retrieval.reranking_mode == "reranking_model"
-                and model is not None
-            ):
-                calls.append(("rerank", model.provider, model.model))
-        return calls
 
     def _to_rag_request(self, request: InnerKnowledgeRetrieveRequest) -> KnowledgeRetrievalRequest:
         metadata_model_config = request.metadata_filtering.metadata_model_config

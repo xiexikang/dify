@@ -32,6 +32,12 @@ server {
       include proxy.conf;
     }
 
+    location /inner/api/knowledge/datasets/ {
+      set $api_upstream api:5001;
+      proxy_pass http://$api_upstream;
+      include proxy.conf;
+    }
+
     location /openapi {
       set $api_upstream api:5001;
       proxy_pass http://$api_upstream;
