@@ -8,6 +8,14 @@ services:
         API_BASE_IMAGE: ${AIP_DIFY_API_BASE_IMAGE:-langgenius/dify-api:1.20.0}
     env_file:
       - ./.env.aip-sso.local
+  worker:
+    image: ${AIP_DIFY_API_IMAGE:-aip/dify-api:sso-local}
+    env_file:
+      - ./.env.aip-sso.local
+  worker_beat:
+    image: ${AIP_DIFY_API_IMAGE:-aip/dify-api:sso-local}
+    env_file:
+      - ./.env.aip-sso.local
   agent_backend:
     image: ${AIP_DIFY_AGENT_BACKEND_IMAGE:-aip/dify-agent-backend:sso-local}
     build:

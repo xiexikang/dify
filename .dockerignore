@@ -25,3 +25,4 @@ docker/nginx/ssl
 *.md
 !web/README.md
 !api/README.md
+!dify-agent/README.md
