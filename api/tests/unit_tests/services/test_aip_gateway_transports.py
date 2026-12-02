@@ -14,7 +14,7 @@ from core.tools.entities.common_entities import I18nObject
 from core.tools.entities.tool_bundle import ApiToolBundle
 from core.tools.entities.tool_entities import ToolEntity, ToolIdentity
 from core.tools.mcp_tool.tool import MCPTool
-from graphon.model_runtime.entities.message_entities import UserPromptMessage
+from graphon.model_runtime.entities.message_entities import AssistantPromptMessage, UserPromptMessage
 from services.aip_sso.llm import complete_gateway_llm, stream_gateway_llm
 from services.aip_sso.native_models import AipNativeModelRouter
 from services.aip_sso.runtime import AipGatewayError
@@ -118,6 +118,43 @@ def test_model_stream_preserves_reasoning_tool_arguments_usage_and_credentials(a
     assert chunks[2].delta.message.tool_calls[0].id == "call-1"
     assert chunks[-1].delta.usage.total_tokens == 8
     assert responses[0].is_closed
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_model_omits_empty_tool_calls_and_preserves_tool_history(attach_transport, stream):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "completion-1",
+                "model": "bound-model",
+                "choices": [{"index": 0, "message": {"content": "done"}}],
+            },
+        )
+
+    attach_transport(handler)
+    tool_calls = [{"id": "call-1", "type": "function", "function": {"name": "listPets", "arguments": '{"limit":3}'}}]
+    prompts = [
+        {"role": "user", "content": "hello"},
+        AssistantPromptMessage(content="Previous answer").model_dump(mode="json"),
+        {"role": "assistant", "content": None, "tool_calls": tool_calls},
+        {"role": "tool", "content": "[]", "tool_call_id": "call-1"},
+    ]
+    target = TARGET.model_copy(update={"prompt_messages": prompts})
+    if stream:
+        list(stream_gateway_llm(ROUTE, target, context_id="conversation", user_id="end-user"))
+    else:
+        complete_gateway_llm(ROUTE, target, context_id="conversation", user_id="end-user")
+
+    messages = json.loads(requests[0].content)["messages"]
+    assert messages[1]["content"] == "Previous answer"
+    assert "tool_calls" not in messages[1]
+    assert messages[2] == {"role": "assistant", "content": None, "tool_calls": tool_calls}
+    assert messages[3] == prompts[3]
+    assert prompts[1]["tool_calls"] == []
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 500])

@@ -207,7 +207,10 @@ def _chat_completion_url(url: str) -> str:
 
 
 def _openai_message(message: dict[str, Any]) -> dict[str, Any]:
+    """Convert a trusted Dify message to OpenAI format, omitting empty optional tool calls without mutating it."""
     result = {key: value for key, value in message.items() if value is not None or key == "content"}
+    if result.get("tool_calls") == []:
+        result.pop("tool_calls")
     content = message.get("content")
     if isinstance(content, list):
         result["content"] = [_openai_content(item) for item in content]
