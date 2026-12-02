@@ -1793,3 +1793,37 @@ forbidden_modules =
     repositories
     sqlalchemy
     werkzeug
+
+[importlinter:contract:aip-resource-connections-boundary]
+name = AIP resource connection query contracts are framework and persistence neutral
+type = forbidden
+source_modules =
+    services.aip_resource_connections
+forbidden_modules =
+    celery
+    configs
+    controllers
+    core
+    extensions
+    flask
+    models
+    repositories
+    sqlalchemy
+    tasks
+    werkzeug
+allow_indirect_imports = True
+
+[importlinter:contract:console-aip-resource-connections-boundary]
+name = AIP resource connection handlers reach persistence through the composition root
+type = forbidden
+source_modules =
+    controllers.console.workspace.aip_resource_connections
+forbidden_modules =
+    controllers.common.session
+    extensions.ext_database
+    models
+    repositories
+    services.aip_resource_connection_gateway
+    sqlalchemy
+    tasks
+allow_indirect_imports = True

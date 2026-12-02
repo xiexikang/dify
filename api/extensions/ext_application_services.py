@@ -126,6 +126,8 @@ from services.agent.observability_contracts import AgentObservability
 from services.agent.roster_package_exporter import RosterAgentPackageExporter
 from services.agent.version_service import AgentVersionService
 from services.agent_tracing_config_service import AgentTracingConfigService
+from services.aip_resource_connection_gateway import AIPResourceConnectionGateway
+from services.aip_resource_connections import ResourceConnectionQuery
 from services.aip_sso.adapters import AipSsoInfrastructure
 from services.aip_sso.service import AipSsoService
 from services.annotation_command_service import AnnotationCommandService
@@ -318,6 +320,7 @@ class AppScopedEndUserServices:
 
 @dataclass(frozen=True, slots=True)
 class ApplicationServices:
+    aip_resource_connections: ResourceConnectionQuery
     moderation: ModerationService
     annotation_commands: AnnotationCommandService
     annotation_imports: AnnotationImportService
@@ -684,6 +687,7 @@ def build_application_services(
     )
 
     return ApplicationServices(
+        aip_resource_connections=AIPResourceConnectionGateway(session_factory=database_client),
         moderation=build_moderation_service(database_client=database_client),
         annotation_commands=AnnotationCommandService(
             annotations=annotations,
