@@ -17,6 +17,7 @@ COPY api/controllers/inner_api/knowledge/retrieval.py /app/api/controllers/inner
 COPY api/core/app/apps/agent_app/app_runner.py /app/api/core/app/apps/agent_app/app_runner.py
 COPY api/core/app/apps/agent_app/runtime_request_builder.py /app/api/core/app/apps/agent_app/runtime_request_builder.py
 COPY api/core/logging/context.py /app/api/core/logging/context.py
+COPY api/core/mcp/client/streamable_client.py /app/api/core/mcp/client/streamable_client.py
 COPY api/core/model_context.py /app/api/core/model_context.py
 COPY api/core/model_manager.py /app/api/core/model_manager.py
 COPY api/core/tools/custom_tool/tool.py /app/api/core/tools/custom_tool/tool.py
