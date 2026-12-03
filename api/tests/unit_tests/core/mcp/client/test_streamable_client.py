@@ -912,6 +912,24 @@ class TestHandlePostRequestNew:
             t._handle_post_request(ctx)
         assert t.session_id == "new-sid"
 
+    def test_initialization_logs_request_and_response_metadata_without_credentials(self, caplog):
+        t = _new_transport(headers={"Authorization": "Bearer secret-token", "chat-context-id": "secret-context"})
+        q: queue.Queue = queue.Queue()
+        msg = JSONRPCMessage.model_validate(INIT_REQUEST)
+        response = httpx.Response(400, headers={"content-type": "application/json"})
+        ctx = self._make_ctx(t, q, response, message=msg)
+
+        with ctx.client, caplog.at_level("INFO", logger="core.mcp.client.streamable_client"):
+            with pytest.raises(httpx.HTTPStatusError):
+                t._handle_post_request(ctx)
+
+        assert "protocol_version=2025-03-26" in caplog.text
+        assert "auth_header_present=True" in caplog.text
+        assert "chat_context_id_header_present=True" in caplog.text
+        assert "status=400" in caplog.text
+        assert "secret-token" not in caplog.text
+        assert "secret-context" not in caplog.text
+
     def test_notification_skips_response_processing(self):
         t = _new_transport()
         q: queue.Queue = queue.Queue()

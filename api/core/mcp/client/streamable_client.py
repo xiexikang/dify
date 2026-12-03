@@ -238,7 +238,20 @@ class StreamableHTTPTransport:
 
         except Exception as exc:
             if not self.stop_event.is_set():
-                logger.debug("GET stream error (non-fatal): %s", exc)
+                if isinstance(exc, httpx.HTTPStatusError):
+                    response = exc.response
+                    normalized_headers = {key.lower() for key in headers}
+                    logger.warning(
+                        "MCP GET stream failed: status=%s content_type=%s auth_header_present=%s "
+                        "access_token_header_present=%s chat_context_id_header_present=%s",
+                        response.status_code,
+                        response.headers.get(CONTENT_TYPE),
+                        "authorization" in normalized_headers,
+                        "accesstoken" in normalized_headers,
+                        "chat-context-id" in normalized_headers,
+                    )
+                else:
+                    logger.debug("GET stream error (non-fatal): %s", exc)
 
     def _handle_resumption_request(self, ctx: RequestContext):
         """Handle a resumption request using GET with SSE."""
@@ -287,13 +300,43 @@ class StreamableHTTPTransport:
         headers = self._update_headers_with_session(ctx.headers)
         message = ctx.session_message.message
         is_initialization = self._is_initialization_request(message)
+        request_payload = message.model_dump(by_alias=True, mode="json", exclude_none=True)
+
+        if is_initialization:
+            params = request_payload.get("params", {})
+            normalized_headers = {key.lower(): value for key, value in headers.items()}
+            logger.info(
+                "MCP initialize request: jsonrpc=%s method=%s id=%s protocol_version=%s client_info=%s "
+                "capabilities=%s content_type=%s accept=%s mcp_protocol_version_header=%s auth_header_present=%s "
+                "access_token_header_present=%s chat_context_id_header_present=%s",
+                request_payload.get("jsonrpc"),
+                request_payload.get("method"),
+                request_payload.get("id"),
+                params.get("protocolVersion"),
+                params.get("clientInfo"),
+                params.get("capabilities"),
+                normalized_headers.get(CONTENT_TYPE),
+                normalized_headers.get("accept"),
+                normalized_headers.get("mcp-protocol-version"),
+                "authorization" in normalized_headers,
+                "accesstoken" in normalized_headers,
+                "chat-context-id" in normalized_headers,
+            )
 
         with ctx.client.stream(
             "POST",
             self.url,
-            json=message.model_dump(by_alias=True, mode="json", exclude_none=True),
+            json=request_payload,
             headers=headers,
         ) as response:
+            if is_initialization:
+                logger.info(
+                    "MCP initialize response: status=%s content_type=%s session_id_header_present=%s",
+                    response.status_code,
+                    response.headers.get(CONTENT_TYPE),
+                    MCP_SESSION_ID in response.headers,
+                )
+
             match response.status_code:
                 case HTTPStatus.ACCEPTED:
                     logger.debug("Received 202 Accepted")
