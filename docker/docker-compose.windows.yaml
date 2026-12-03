@@ -1,4 +1,7 @@
 services:
+  api:
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:5001/health"]
   db_postgres:
     volumes: !override
       - dify_windows_postgres_data:/var/lib/postgresql/data
