@@ -48,7 +48,11 @@ def gateway_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
 
 
 def gateway_headers(headers: dict[str, str], context_id: str) -> dict[str, str]:
-    """Attach one stable conversation identifier while retaining server-issued credentials."""
-    result = httpx.Headers(headers)
+    """Attach one stable conversation identifier while retaining server-issued credentials.
+
+    The gateway may return a non-ASCII placeholder for chat-context-id. Remove it
+    before HTTP header validation, then attach the trusted context identifier.
+    """
+    result = {key: value for key, value in headers.items() if key.lower() != "chat-context-id"}
     result["chat-context-id"] = context_id
-    return dict(result)
+    return result

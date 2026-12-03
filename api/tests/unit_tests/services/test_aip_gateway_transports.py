@@ -17,7 +17,7 @@ from core.tools.mcp_tool.tool import MCPTool
 from graphon.model_runtime.entities.message_entities import AssistantPromptMessage, UserPromptMessage
 from services.aip_sso.llm import complete_gateway_llm, stream_gateway_llm
 from services.aip_sso.native_models import AipNativeModelRouter
-from services.aip_sso.runtime import AipGatewayError
+from services.aip_sso.runtime import AipGatewayError, gateway_headers
 from services.aip_sso.service import AipRuntimeResourceInvocation, AipRuntimeResourceRoute
 from services.aip_sso.tools import bind_gateway_tool
 from services.entities.agent_llm_inner import AgentLLMInvokeTarget
@@ -51,6 +51,21 @@ INVOCATION = AipRuntimeResourceInvocation(
     run_id="run",
     trace_id=None,
 )
+
+
+def test_gateway_headers_replace_non_ascii_context_placeholder():
+    headers = gateway_headers(
+        {
+            "Authorization": "Bearer gateway-application",
+            "chat-context-id": "上下文 ID（请替换为实际值）",
+        },
+        "conversation",
+    )
+
+    assert headers == {
+        "Authorization": "Bearer gateway-application",
+        "chat-context-id": "conversation",
+    }
 
 
 @pytest.fixture
