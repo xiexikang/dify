@@ -73,9 +73,10 @@ class AIPResourceConnectionGateway:
                 raise ConnectionUnavailableError("Dify MCP 服务不存在或不属于当前 Workspace") from None
         if provider.identity_mode != IdentityMode.OFF:
             raise ConnectionUnavailableError("当前网关连接协议暂不支持 MCP 用户身份透传")
-        if not provider.headers and provider.authed:
-            raise ConnectionUnavailableError("当前网关连接协议暂不支持 MCP OAuth 令牌续期，请配置静态 Bearer 认证")
         headers = provider.decrypt_headers()
+        credentials = provider.decrypt_credentials()
+        if not headers and provider.authed and credentials:
+            raise ConnectionUnavailableError("当前网关连接协议暂不支持 MCP OAuth 令牌续期，请配置静态 Bearer 认证")
         normalized = {key.lower(): value for key, value in headers.items()}
         if set(normalized) - {"authorization"}:
             raise ConnectionUnavailableError("当前网关连接协议暂不支持 MCP 自定义请求头")

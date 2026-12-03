@@ -111,6 +111,35 @@ def test_mcp_resolves_owned_provider(
     assert "secret" not in repr(result)
 
 
+def test_mcp_resolves_authenticated_anonymous_provider(
+    gateway: AIPResourceConnectionGateway, sqlite_session: Session
+) -> None:
+    """A successfully-connected keyless MCP provider keeps an empty gateway token."""
+    provider = MCPToolProvider(
+        name="MCP",
+        server_identifier="mcp",
+        server_url="https://mcp.example/mcp",
+        server_url_hash="hash",
+        icon="icon",
+        tenant_id=TENANT_ID,
+        user_id="user-id",
+        authed=True,
+        identity_mode="off",
+    )
+    provider.id = PROVIDER_ID
+    sqlite_session.add(provider)
+    sqlite_session.commit()
+    with (
+        patch("core.helper.encrypter.decrypt_token", side_effect=lambda _tenant, value: value) as decrypt,
+        patch("core.tools.utils.encryption.create_provider_encrypter") as factory,
+    ):
+        factory.return_value = (MagicMock(decrypt=lambda values: values), MagicMock())
+        result = gateway.mcp(tenant_id=TENANT_ID, provider_id=PROVIDER_ID)
+    assert result.url == "https://mcp.example/mcp"
+    assert result.token is None
+    decrypt.assert_called_once_with(TENANT_ID, provider.server_url)
+
+
 def test_mcp_rejects_foreign_tenant(gateway: AIPResourceConnectionGateway, sqlite_session: Session) -> None:
     """A provider owned by another workspace cannot expose its connection."""
     provider = MCPToolProvider(
@@ -132,12 +161,12 @@ def test_mcp_rejects_foreign_tenant(gateway: AIPResourceConnectionGateway, sqlit
 
 
 @pytest.mark.parametrize(
-    ("headers", "authed", "identity_mode", "message"),
+    ("headers", "authed", "identity_mode", "credentials", "message"),
     [
-        ({}, True, "off", "OAuth"),
-        ({}, False, "idp_token", "身份透传"),
-        ({"X-API-Key": "secret"}, False, "off", "自定义请求头"),
-        ({"Authorization": "Basic secret"}, False, "off", "Bearer"),
+        ({}, True, "off", {"client_id": "client"}, "OAuth"),
+        ({}, False, "idp_token", {}, "身份透传"),
+        ({"X-API-Key": "secret"}, False, "off", {}, "自定义请求头"),
+        ({"Authorization": "Basic secret"}, False, "off", {}, "Bearer"),
     ],
 )
 def test_mcp_rejects_unsupported_authentication(
@@ -146,6 +175,7 @@ def test_mcp_rejects_unsupported_authentication(
     headers: dict[str, str],
     authed: bool,
     identity_mode: str,
+    credentials: dict[str, str],
     message: str,
 ) -> None:
     """Unsupported authentication fails before returning a partial connection."""
@@ -160,6 +190,7 @@ def test_mcp_rejects_unsupported_authentication(
         authed=authed,
         identity_mode=identity_mode,
         encrypted_headers=json.dumps(headers),
+        encrypted_credentials=json.dumps(credentials),
     )
     provider.id = PROVIDER_ID
     sqlite_session.add(provider)
